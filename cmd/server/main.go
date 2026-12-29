@@ -13,7 +13,9 @@ import (
 	"github.com/BlackWacth/tilo-server/internal/api"
 	"github.com/BlackWacth/tilo-server/internal/auth"
 	"github.com/BlackWacth/tilo-server/internal/errs"
+	"github.com/BlackWacth/tilo-server/internal/sentence"
 	"github.com/BlackWacth/tilo-server/internal/store"
+	"github.com/BlackWacth/tilo-server/internal/word"
 )
 
 func main() {
@@ -49,6 +51,16 @@ func main() {
 	mux.HandleFunc("POST /api/v1/auth/login", h.Login)
 	mux.HandleFunc("POST /api/v1/auth/refresh", h.Refresh)
 	mux.HandleFunc("POST /api/v1/auth/logout", h.Logout)
+	// 认证路由组：JWT 中间件包裹（M2 起 word/sentence 需登录）
+	wordH := word.NewHandler(db)
+	sentenceH := sentence.NewHandler(db)
+	authed := func(h http.HandlerFunc) http.Handler {
+		return api.JWTMiddleware([]byte(jwtSecret), h)
+	}
+	mux.Handle("GET /api/v1/words/{id}", authed(wordH.Get))
+	mux.Handle("GET /api/v1/lookup", authed(wordH.Lookup))
+	mux.Handle("GET /api/v1/sentences", authed(sentenceH.List))
+
 	// 未匹配路由统一返回 JSON 信封 404
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		api.WriteError(w, errs.ErrNotFound)

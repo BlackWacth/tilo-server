@@ -10,7 +10,7 @@ Tilo 服务端：内容分发 + 账号体系 + 学情同步。Go 1.24（标准�
 ## 里程碑
 
 - [x] M1：工程骨架 + 统一信封/错误码 + 注册/登录/JWT/refresh 轮转
-- [ ] M2：ETL 导入 word-atlas + lookup/sentences API
+- [x] M2：ETL 导入 word-atlas（覆盖率 93.9%）+ words/lookup/sentences API + JWT 鉴权中间件
 - [ ] M3：内容包版本化 + 音频分发
 - [ ] M4：进度同步 + 多设备
 

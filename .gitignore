@@ -5,7 +5,7 @@ tilo-server
 *.out
 
 # 数据与构建产物
-data/content/
+data/
 *.db
 *.sqlite
 *.sqlite3

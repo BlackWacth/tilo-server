@@ -2,7 +2,7 @@
 
 版本：v0.1（设计稿）  
 日期：2026-12-29  
-状态：设计完成，实现未开始
+状态：已实现并验证（2026-12-29）——ETL 幂等跑通，覆盖率 93.9%（≥90% 目标达成）；words/lookup/sentences + JWT 鉴权容器实测全过，见 §8 验收记录。
 
 对应 PRD 里程碑 M2：**ETL 跑通 word-atlas 导入 + JWT 鉴权中间件 + lookup/sentences API**。
 对接契约在实现完成后落入 `docs/API.md`（本文档 §5 为设计稿，实现时若有出入以 API.md 更新为准）。错误码见 `docs/ERROR_CODES.md` 20xxx 段。
@@ -222,3 +222,17 @@ scripts/
 3. lookup "Borrowed,"（带标点大写）→ 命中 borrow，`exact=false`
 4. sentences 游标翻页连续且无重复；cefr+len 筛选生效
 5. `go vet` / `go build` / 镜像构建通过；API.md、ERROR_CODES.md、PRD 里程碑同步更新
+
+## 9. 验收记录（2026-12-29 实测）
+
+| 项 | 结果 |
+|---|---|
+| 1. ETL 幂等 | ✅ 同库重跑成功，仅重建内容三表，用户表不受影响 |
+| 覆盖率 | ✅ 93.9%（dict 105,891 + rule 32,516，content tokens 138,828）；未覆盖 Top1 为 while/work/healthcare 等词表外词 |
+| 2. JWT 鉴权 | ✅ 无 token 401 `10004`；有效 token 200 |
+| 3. lookup 归一化 | ✅ `Borrowed,` → borrow（exact=false）；大小写/标点均归一 |
+| 4. sentences 分页 | ✅ 游标翻页连续无重叠（p2 首条 id > p1 末条）；cefr+len_max 筛选生效 |
+| 5. 错误路径 | ✅ 20001/20002/20003/10004 全部按信封返回 |
+| 构建链 | ✅ go vet + go build + docker build 通过 |
+
+过程发现并修复的缺陷：① ETL 单遍边插边查导致覆盖率虚低（改为预建词典）；② lemma 索引边扫边插触发外键立即检查失败（改为内存收集统一刷库）；③ 运行镜像缺 WORKDIR 导致落在挂载卷外的空库（Dockerfile 加 WORKDIR /app）；④ JSON 列 Scan 进 json.RawMessage 不被 modernc 驱动支持（改 Scan string）；⑤ lookup 未剥标点导致带标点 token 未命中（normalizeInput 归一）。

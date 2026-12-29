@@ -47,4 +47,9 @@ var (
 	ErrTokenInvalid       = New(10004, 401, "token invalid")
 	ErrTokenExpired       = New(10005, 401, "token expired")
 	ErrRefreshRevoked     = New(10006, 401, "refresh token revoked")
+
+	// content 模块（20xxx）：词表/句子/查询
+	ErrWordNotFound = New(20001, 404, "word not found")
+	ErrNotInDict    = New(20002, 404, "not in dictionary")
+	ErrInvalidQuery = New(20003, 400, "invalid query params")
 )

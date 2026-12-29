@@ -201,9 +201,89 @@ Authorization: Bearer <access_token>
 
 响应 `200`：`{"ok":true,"data":{"status":"ok"}}`
 
-## 3. 附录
+## 3. 内容模块（/words /lookup /sentences）
 
-### 3.1 token 生命周期时序
+三个接口均需认证（Bearer access token，见 §1.2，未携带/失效返回 `10004/10005`）。查询词服务端统一归一：小写 + 剥首尾标点与符号（点词原文 `Borrowed,` 等价于 `borrowed`）。
+
+### 3.1 GET /words/{id} — 词条详情
+
+Path 参数 `id`：词原形（小写）。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "id": "library",
+    "w": "library",
+    "uk_ipa": "/ˈlaɪbrəri/",
+    "us_ipa": "/ˈlaɪbreri/",
+    "senses": [ { "pos": "n.", "zh": "图书馆；藏书室", "en": "A place where people read or borrow books." } ],
+    "collocations": [ "public library｜公共图书馆" ],
+    "family": [ "librarian (n.)" ],
+    "tip": "library是借阅书籍的图书馆…",
+    "cefr": "a1",
+    "topic": "education",
+    "examples": [ { "en": "I borrowed three books from the library after school.", "zh": "放学后，我从图书馆借了三本书。", "audio_ref": "audio/ex/library.mp3" } ]
+  }
+}
+```
+
+说明：`senses`/`collocations`/`family`/`examples` 保证非 null（空时为 `[]`）；`audio_ref` 为相对路径，音频文件分发随 M3 上线。
+
+错误：
+
+| code | 场景 |
+|---|---|
+| `20001` | 词条不存在 |
+
+### 3.2 GET /lookup?text=... — 点词查询
+
+Query 参数 `text`：句中点中的 token 原文（服务端做归一化）。
+
+响应 `200`：
+
+```json
+{ "ok": true, "data": { "exact": false, "word": { ...同 §3.1 词条结构，不含 examples... } } }
+```
+
+- `exact=true`：词表精确命中（text 本身是词条原形）
+- `exact=false`：词形还原命中（lemma_index，如 `borrowed→borrow`、`librarian→library`）
+- 未收录 → `20002`：**正常业务态**，客户端按 PRD 既定方案走内置虚词词典兜底。已知数据缺口：词表源 word-atlas 不含部分基础词（如 go / work / while），这些词会返回 `20002`
+
+错误：`20002`、`20003`（归一化后 text 为空）。
+
+### 3.3 GET /sentences — 句子流列表
+
+| 参数 | 必填 | 说明 |
+|---|---|---|
+| `cefr` | 否 | 逗号分隔多值，a1–c2，如 `a1,a2`；非法值返回 `20003` |
+| `topic` | 否 | 主题精确匹配 |
+| `len_min` / `len_max` | 否 | 按句长（词数）过滤，非负整数 |
+| `after` | 否 | 游标：上一页最后一条的 `id` |
+| `limit` | 否 | 默认 50，上限 100，越界返回 `20003` |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "items": [ { "id": 14597, "en": "...", "zh": "...", "source_word_id": "library", "cefr": "a1", "topic": "education", "len_words": 9, "audio_ref": "audio/ex/library.mp3" } ],
+    "next_cursor": 14598
+  }
+}
+```
+
+- `next_cursor` 为 `null` 表示没有更多；翻页传 `after=<next_cursor>`
+- 排序固定 `id ASC`；游标分页（非 offset）在内容表重建时不会跳页/重复
+
+错误：`20003`（参数非法）。
+
+## 4. 附录
+
+### 4.1 token 生命周期时序
 
 ```mermaid
 sequenceDiagram
@@ -218,8 +298,9 @@ sequenceDiagram
     Note over App: 保存新 token 对，重放原请求
 ```
 
-### 3.2 变更记录
+### 4.2 变更记录
 
 | 日期 | 变更 |
 |---|---|
 | 2026-12-29 | M1：信封格式、auth 4 个接口、healthz |
+| 2026-12-29 | M2：新增内容模块（words/lookup/sentences），JWT 鉴权生效，错误码 20001–20003 |

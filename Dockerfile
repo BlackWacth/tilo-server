@@ -7,6 +7,9 @@ COPY . .
 RUN CGO_ENABLED=0 go build -o /tilo-server ./cmd/server
 
 FROM alpine:3.20
+# 工作目录固定为 /app：TILO_DB_PATH 默认相对路径 data/tilo.db，
+# 必须落在挂载卷 /app/data 内，否则容器会在 /data 下另建空库。
+WORKDIR /app
 COPY --from=build /tilo-server /usr/local/bin/tilo-server
 EXPOSE 8080
 ENTRYPOINT ["tilo-server"]

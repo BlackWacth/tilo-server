@@ -43,6 +43,36 @@ var migrations = []string{
 		created_at TEXT NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user ON refresh_tokens(user_id)`,
+
+	// M2 内容表：由 ETL 填充与重建，与用户数据（users/refresh_tokens）互不影响
+	`CREATE TABLE IF NOT EXISTS words (
+		id                TEXT PRIMARY KEY,
+		w                 TEXT NOT NULL,
+		uk_ipa            TEXT NOT NULL DEFAULT '',
+		us_ipa            TEXT NOT NULL DEFAULT '',
+		senses_json       TEXT NOT NULL DEFAULT '[]',
+		collocations_json TEXT NOT NULL DEFAULT '[]',
+		family_json       TEXT NOT NULL DEFAULT '[]',
+		tip               TEXT NOT NULL DEFAULT '',
+		cefr              TEXT NOT NULL DEFAULT '',
+		topic             TEXT NOT NULL DEFAULT ''
+	)`,
+	`CREATE TABLE IF NOT EXISTS sentences (
+		id             INTEGER PRIMARY KEY AUTOINCREMENT,
+		en             TEXT NOT NULL UNIQUE,
+		zh             TEXT NOT NULL DEFAULT '',
+		source_word_id TEXT NOT NULL REFERENCES words(id),
+		cefr           TEXT NOT NULL DEFAULT '',
+		topic          TEXT NOT NULL DEFAULT '',
+		len_words      INTEGER NOT NULL DEFAULT 0,
+		audio_ref      TEXT NOT NULL DEFAULT ''
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_sentences_filter ON sentences(cefr, len_words, id)`,
+	`CREATE INDEX IF NOT EXISTS idx_sentences_source ON sentences(source_word_id)`,
+	`CREATE TABLE IF NOT EXISTS lemma_index (
+		surface TEXT PRIMARY KEY,
+		word_id TEXT NOT NULL REFERENCES words(id)
+	)`,
 }
 
 // Open 打开（必要时创建）SQLite 数据库并执行迁移。
