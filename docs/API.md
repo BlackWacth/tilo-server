@@ -66,6 +66,11 @@ Authorization: Bearer <access_token>
 
 请求：
 
+| 字段 | 类型 | 必填 | 规则 |
+|---|---|---|---|
+| `username` | string | ✅ | 3–32 位，仅字母/数字/下划线（见 §2.1） |
+| `password` | string | ✅ | 8–16 位 |
+
 ```json
 { "username": "hunter", "password": "passw0rd" }
 ```
@@ -105,7 +110,33 @@ Authorization: Bearer <access_token>
 
 ### 2.3 POST /auth/login — 登录
 
-请求与 register 相同字段。响应 `200` 结构与 register 完全一致。
+请求：
+
+| 字段 | 类型 | 必填 | 规则 |
+|---|---|---|---|
+| `username` | string | ✅ | 3–32 位，仅字母/数字/下划线（见 §2.1） |
+| `password` | string | ✅ | 8–16 位 |
+
+```json
+{ "username": "hunter", "password": "passw0rd" }
+```
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "user": { "id": 1, "username": "hunter", "created_at": "2026-12-29T08:00:00Z" },
+    "tokens": {
+      "access_token": "<JWT>",
+      "token_type": "Bearer",
+      "expires_in": 900,
+      "refresh_token": "<64位hex>"
+    }
+  }
+}
+```
 
 错误：
 
@@ -125,10 +156,20 @@ Authorization: Bearer <access_token>
 响应 `200`：
 
 ```json
-{ "ok": true, "data": { "tokens": { ...同上... } } }
+{
+  "ok": true,
+  "data": {
+    "tokens": {
+      "access_token": "<新签发的JWT>",
+      "token_type": "Bearer",
+      "expires_in": 900,
+      "refresh_token": "<64位hex，全新的一枚>"
+    }
+  }
+}
 ```
 
-调用成功后**必须丢弃旧 refresh token、保存新返回的一对**（rotation：旧 token 已作废，重放返回 `10006`）。
+字段定义与 §2.2 响应中的 `tokens` 完全一致（不含 `user`）。调用成功后**必须丢弃旧 refresh token、保存新返回的一对**（rotation：旧 token 已作废，重放返回 `10006`）。
 
 错误：
 
