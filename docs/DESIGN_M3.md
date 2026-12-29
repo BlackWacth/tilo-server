@@ -1,6 +1,6 @@
 # M3 设计文档 — 音频资产接入 + 内容包版本化 + 音频分发 + 课程规划
 
-版本：v0.2（设计稿；v0.2 按用户确认更新：音频混合分发定稿、新增课程规划）  
+版本：v0.3（设计稿；v0.3 按用户确认定稿音频范围：例句音频转端侧 TTS，仅保留单词发音 uk/us）  
 日期：2026-12-29  
 状态：设计完成，实现未开始
 
@@ -9,16 +9,18 @@
 
 ## 0. 前期调研结论（2026-12-29 实测上游仓库）
 
-### 0.1 音频资产盘点
+### 0.1 音频资产盘点与采用决策
 
-word-atlas 仓库 `public/atlas/audio/` 下共 **22,905 个 mp3，约 366MB**：
+word-atlas 仓库 `public/atlas/audio/` 下共 22,905 个 mp3，约 366MB：
 
-| 类型 | 文件数 | 体积 | 内容 | 词表覆盖 |
-|---|---|---|---|---|
-| `uk` | 7,298 | 59MB（avg 8KB） | 单词英音 | 100%（7,298/7,298） |
-| `us` | 7,298 | 61MB（avg 9KB） | 单词美音 | 100% |
-| `ex` | 7,298 | 193MB（avg 27KB） | 例句第一句朗读 | 100% |
-| `ex2` | 1,011 | 53MB（avg 53KB） | 第二句朗读（部分词才有） | 13.9% |
+| 类型 | 文件数 | 体积 | 内容 | 词表覆盖 | 采用 |
+|---|---|---|---|---|---|
+| `uk` | 7,298 | 59MB（avg 8KB） | 单词英音 | 100%（7,298/7,298） | ✅ 采用 |
+| `us` | 7,298 | 61MB（avg 9KB） | 单词美音 | 100% | ✅ 采用 |
+| `ex` | 7,298 | 193MB（avg 27KB） | 例句第一句朗读 | 100% | ❌ 端侧 TTS |
+| `ex2` | 1,011 | 53MB（avg 53KB） | 第二句朗读（部分词才有） | 13.9% | ❌ 端侧 TTS |
+
+**决策依据（2026-12-29 用户确认）**：例句音频砍掉，句子朗读全部走端侧 TTS——质量对句子场景够用、语速可调可配合跟读评测，且消除 ex2 仅 13.9% 覆盖的参差；单词发音保留录音——单词是反复听读模仿的核心对象，录音质量差距在此最明显，且 uk/us 双口音是学习功能点。服务端音频负载从 366MB 降至 120MB。
 
 文件命名规整：`audio/{kind}/{word_id}.mp3`，word_id 与词表 `id` 一一对应，无多余文件、无缺失。
 
@@ -30,16 +32,16 @@ word-atlas 仓库 `public/atlas/audio/` 下共 **22,905 个 mp3，约 366MB**：
 ### 0.3 获取方式（实现期二选一，raw 逐文件不可行）
 
 1. **优先**：检查上游 GitHub Releases 是否有打包资产
-2. **兜底**：repo archive tarball（一次 ~500MB）解压取 `public/atlas/audio/` 四个子目录
+2. **兜底**：repo archive tarball（一次 ~500MB）解压取 `public/atlas/audio/{uk,us}/` 两个子目录
 
 ## 1. 目标与范围
 
 | 做 | 不做 |
 |---|---|
-| 音频资产接入：下载脚本 + 本地音频目录约定 | sherpa-onnx / 跟读评测（客户端 M3） |
-| ETL 扩展：audio manifest 生成 + `audio_ref` 修正（ex/ex2）+ **课程生成** | 插画 img/thumb 分发（留后续） |
+| 音频资产接入：下载脚本（仅 uk/us）+ 本地音频目录约定 | sherpa-onnx / 跟读评测（客户端 M3） |
+| ETL 扩展：audio manifest 生成（仅 uk/us）+ `audio_ref` 置空 + **课程生成** | **例句音频分发（端侧 TTS）**、插画 img/thumb（留后续） |
 | 内容包版本化：content.db 只读包 + manifest（sha256 差量依据） | 音频转码/压缩、TTS 合成 |
-| 音频分发：按需单文件（immutable 缓存）+ **整包 zip 下载** | 内容包 P2P/CDN |
+| 音频分发：按需单文件（immutable 缓存）+ **发音整包 pron.zip**（120MB，可选） | 内容包 P2P/CDN |
 | **课程规划：lessons 表生成 + 课程列表/按课加载 API** | 课程人工精调后台（运营工具，后续） |
 
 ## 2. 总体架构
@@ -48,10 +50,10 @@ word-atlas 仓库 `public/atlas/audio/` 下共 **22,905 个 mp3，约 366MB**：
 flowchart LR
     subgraph build[构建期]
         R[word-atlas repo
-        public/atlas/audio/ 366MB] --> FA[scripts/fetch-audio.sh
+        仅取 uk+us 120MB] --> FA[scripts/fetch-audio.sh
         下载 + 上游 manifest 校验]
         FA --> AD[(data/audio/
-        uk/ us/ ex/ ex2/)]
+        uk/ us/)]
         AD + DB[(内容三表)] --> ETL[go run ./internal/etl -with-audio]
         ETL --> CUR[课程生成
         cefr+topic 分组 → 句长升序 → 每课10句]
@@ -59,7 +61,8 @@ flowchart LR
         只读包：内容三表 + lessons]
         ETL --> MF[data/content/manifest.json
         version + sha256 清单]
-        AD --> ZIP[pron.zip 120MB + examples.zip 246MB]
+        AD --> ZIP[pron.zip 120MB
+        设置页整包下载用]
         ZIP --> MF
     end
 
@@ -68,10 +71,9 @@ flowchart LR
         C -- 版本检查/差量 --> V[GET /content/version
         GET /content/manifest]
         C -- 数据包全量替换 --> D[GET /content/db]
-        C -- 音频按需+端侧缓存 --> A[GET /audio/{kind}/{word}.mp3
+        C -- 单词发音按需+端侧缓存 --> A[GET /audio/{kind}/{word}.mp3
         immutable]
-        C -- 设置页整包下载 --> Z[GET /content/audio-pron.zip
-        GET /content/audio-examples.zip]
+        C -- 设置页整包下载 --> Z[GET /content/audio-pron.zip]
         C -- 课程列表/按课加载 --> L[GET /lessons
         GET /lessons/{code}/sentences]
     end
@@ -79,10 +81,11 @@ flowchart LR
 
 核心思路：
 
-- **数据包全量替换（小），音频文件级差量（大）**：content.db ~10MB 整包替换；366MB 音频按 sha256 逐文件对比，只下变化的
+- **数据包全量替换（小），音频文件级差量（大）**：content.db ~10MB 整包替换；120MB 发音音频按 sha256 逐文件对比，只下变化的
+- **例句朗读全部端侧 TTS**：服务端不存不发音例句，`sentences.audio_ref` 恒为空串（M2 契约字段保留以兼容）
 - **课程结构服务端规划，句子正文按课拉取**：课程元数据随内容包分发 + API 可查；句子按课加载端侧缓存——服务端将来调整课程内容/顺序无需重发整包
 
-## 3. 课程规划（本次新增）
+## 3. 课程规划（新增）
 
 ### 3.1 数据模型（lessons 表 + sentences 加列）
 
@@ -103,6 +106,7 @@ erDiagram
         int id PK
         int lesson_id FK "新增，可空（未编课句子）"
         int lesson_order "新增，课内顺序"
+        string audio_ref "恒为空串（例句音频转端侧 TTS）"
     }
 ```
 
@@ -122,7 +126,7 @@ erDiagram
 | 接口 | 说明 |
 |---|---|
 | `GET /api/v1/lessons` | 课程列表。参数：`cefr`（必填，单值）、`topic`（可选）、`after`（游标=上一页最后一条 order_idx）、`limit`（默认 50 上限 100）。返回 `items[]`（code/title/cefr/topic/order_idx/sentence_count）+ `next_cursor` |
-| `GET /api/v1/lessons/{code}/sentences` | 该课句子，按 lesson_order 有序返回；item 结构与 M2 sentences 一致（含 audio_ref，配合音频按需缓存） |
+| `GET /api/v1/lessons/{code}/sentences` | 该课句子，按 lesson_order 有序返回；item 结构与 M2 sentences 一致（`audio_ref` 恒为空串，句子朗读走端侧 TTS） |
 
 错误码：20003 参数非法；20005 课程不存在。
 
@@ -136,6 +140,7 @@ sequenceDiagram
     S-->>App: 课程元数据（端侧缓存）
     App->>S: GET /lessons/a1-education-01/sentences
     S-->>App: 本课 10 句（端侧缓存，可离线复习）
+    Note over App: 句子朗读：端侧 TTS 实时生成
     Note over App: 学完本课 → 下一课按需拉取
 ```
 
@@ -148,10 +153,9 @@ sequenceDiagram
 
 ```
 data/content/
-├── content.db          # 只读 SQLite：words/sentences/lemma_index/lessons 四表
-├── manifest.json       # 版本与清单
-├── audio-pron.zip      # uk+us，~120MB（设置页整包下载）
-└── audio-examples.zip  # ex+ex2，~246MB（设置页整包下载）
+├── content.db      # 只读 SQLite：words/sentences/lemma_index/lessons 四表
+├── manifest.json   # 版本与清单
+└── audio-pron.zip  # uk+us，~120MB（设置页整包下载）
 ```
 
 ### 4.2 manifest.json 结构
@@ -167,16 +171,16 @@ data/content/
 ```
 
 - **version** = `sha256(db.sha256 ‖ sort(audio[].sha256) join)` 前 12 位 hex：任何内容变化必然改变版本号，客户端只靠它判断是否需要更新
-- manifest 由 ETL 生成时本地全量计算 sha256（366MB 秒级），上游 PUBLIC_MANIFEST.json 用于下载后抽验
+- manifest 由 ETL 生成时本地全量计算 sha256（120MB 秒级），上游 PUBLIC_MANIFEST.json 用于下载后抽验
 - 服务端启动时加载 manifest 进内存（不进 SQLite——静态资产不膨胀主库，也不参与迁移）
 
 ### 4.3 ETL 扩展
 
-1. **audio_ref 修正**（M2 遗留）：例句按下标分配——`Ex[0]` → `audio/ex/{id}.mp3`；`Ex[1]` → 有 `ex2` 时 `audio/ex2/{id}.mp3`，否则空串。当前两句都误指向 ex
+1. **sentences.audio_ref 置空**：例句音频转端侧 TTS；列保留（M2 契约兼容），值恒为空串
 2. **课程生成**（§3.2）
-3. **`-with-audio` 模式**：扫 `data/audio/` → 生成 manifest.json + content.db + 两个 zip；无音频目录时仍可跑（只出 db），音频接入不阻塞数据包
+3. **`-with-audio` 模式**：扫 `data/audio/{uk,us}` → 生成 manifest.json + content.db + pron.zip；无音频目录时仍可跑（只出 db），音频接入不阻塞数据包
 4. content.db 打包：从主库 `ATTACH` + 复制内容表 + lessons（`VACUUM INTO` 亦可），不含 users/refresh_tokens/progress——用户数据永不进内容包
-5. zip 打包：`pron.zip`（uk+us）与 `examples.zip`（ex+ex2），记录进 manifest.packs
+5. zip 打包：仅 `pron.zip`（uk+us），记录进 manifest.packs
 
 ## 5. API 设计稿汇总（实现验收后落 docs/API.md）
 
@@ -185,11 +189,10 @@ data/content/
 | 接口 | 认证 | 说明 |
 |---|---|---|
 | `GET /api/v1/content/version` | JWT | `{version, generated_at, audio:{files,bytes}, packs[]}`；客户端启动时比对本地版本 |
-| `GET /api/v1/content/manifest` | JWT | 完整清单（db + 全部音频文件 + packs 的 sha256），客户端差量计算 |
+| `GET /api/v1/content/manifest` | JWT | 完整清单（db + 全部发音文件 + packs 的 sha256），客户端差量计算 |
 | `GET /content/db` | 无 | content.db 下载（静态路由，无 /api/v1 前缀） |
-| `GET /audio/{kind}/{word}.mp3` | 无 | kind ∈ uk/us/ex/ex2；`Cache-Control: public, max-age=31536000, immutable`（内容寻址，永不变更） |
+| `GET /audio/{kind}/{word}.mp3` | 无 | kind ∈ uk/us；`Cache-Control: public, max-age=31536000, immutable`（内容寻址，永不变更） |
 | `GET /content/audio-pron.zip` | 无 | 发音整包（设置页下载） |
-| `GET /content/audio-examples.zip` | 无 | 例句整包（设置页下载） |
 | `GET /api/v1/lessons` | JWT | 课程列表（§3.3） |
 | `GET /api/v1/lessons/{code}/sentences` | JWT | 按课拉取句子（§3.3） |
 
@@ -200,13 +203,14 @@ data/content/
 | 20004 | 503 | content not ready（manifest 未生成，服务端未跑 -with-audio） |
 | 20005 | 404 | 资源不存在（kind 非法 / 音频缺失 / 课程不存在） |
 
-## 6. 分发模式（已确认：混合）
+## 6. 端侧音频策略（已确认：按需 + 缓存 + 可选整包）
 
 用户确认的端侧策略（2026-12-29）：
 
-1. **音频按需在线获取**：点词时拉单条 `GET /audio/{kind}/{word}.mp3`，端侧 HTTP 缓存（immutable，永久命中）
-2. **设置页提供整包下载**：发音包（120MB）/ 例句包（246MB）两个 zip，Wi-Fi 提示后一次下载，完全离线
-3. **句子按课程规划按需加载**：后端生成课程（§3），端侧每次按课拉取 + 缓存，不一次拉全量列表
+1. **单词发音按需在线获取**：点词时拉 `GET /audio/{kind}/{word}.mp3`，端侧 HTTP 缓存（immutable，永久命中）
+2. **设置页提供整包下载**：发音包 pron.zip（120MB），Wi-Fi 提示后一次下载，完全离线
+3. **例句朗读端侧 TTS**：服务端无例句音频，端侧实时合成（语速可调，可配合跟读评测）
+4. **句子按课程规划按需加载**：后端生成课程（§3），端侧每次按课拉取 + 缓存，不一次拉全量列表
 
 服务端接口在「按需 / 整包 / 混合」三种模式下完全一致，后续调整只动客户端策略。
 
@@ -217,26 +221,26 @@ internal/lesson/
 └── handler.go       # /lessons 列表 + /lessons/{code}/sentences
 internal/content/
 ├── manifest.go      # manifest 加载（启动时）+ version/manifest 端点
-└── static.go        # /audio/、/content/db、/content/*.zip 静态分发（路径白名单校验，防穿越）
+└── static.go        # /audio/、/content/db、/content/audio-pron.zip 静态分发（路径白名单校验，防穿越）
 internal/etl/
-├── etl.go           # 扩展：audio_ref 修正 + -with-audio
+├── etl.go           # 扩展：-with-audio + audio_ref 置空
 ├── curriculum.go    # 课程生成（§3.2）
-└── pack.go          # content.db 打包（ATTACH 复制）+ manifest 生成（sha256）+ zip 打包
+└── pack.go          # content.db 打包（ATTACH 复制）+ manifest 生成（sha256）+ pron.zip 打包
 internal/store/
 └── store.go         # lessons 表迁移 + sentences 加列（pragma 检查）
 scripts/
 ├── fetch-atlas.sh   # 已有
-└── fetch-audio.sh   # 下载音频 + 上游 manifest 校验
+└── fetch-audio.sh   # 下载 uk/us 音频 + 上游 manifest 校验
 ```
 
-- Dockerfile **不**打包 data/audio 与 zip（366MB+ 进镜像不可接受），运行时挂载卷：`-v $PWD/data:/app/data`
+- Dockerfile **不**打包 data/audio 与 zip（120MB+ 进镜像不可接受），运行时挂载卷：`-v $PWD/data:/app/data`
 - 公网链路复用现成 Pangolin 443，音频路径与 API 同域（客户端无需处理跨域）
 
 ## 8. 验收标准
 
 1. `fetch-audio.sh` 下载后抽验 100 个文件 sha256 与上游 manifest 一致
-2. `go run ./internal/etl -with-audio` 生成 manifest.json + content.db + 两个 zip：version 重跑稳定、audio 文件数=实际文件数、sentences.audio_ref 第二句正确指向 ex2/空、lessons 生成且每课 ≤ lesson-size 句
-3. `GET /content/version` 返回版本；`GET /audio/uk/library.mp3` 200 且 Content-Type audio/mpeg、immutable 缓存头；穿越路径（`../`）被拒
+2. `go run ./internal/etl -with-audio` 生成 manifest.json + content.db + pron.zip：version 重跑稳定、audio 文件数 = 实际文件数（uk+us 各 7,298）、sentences.audio_ref 恒为空串、lessons 生成且每课 ≤ lesson-size 句
+3. `GET /content/version` 返回版本；`GET /audio/uk/library.mp3` 200 且 Content-Type audio/mpeg、immutable 缓存头；穿越路径（`../`）被拒；`GET /audio/ex/library.mp3` 404（ex 已不采用）
 4. content.db 可独立打开：四表行数与主库一致，不含任何用户数据
 5. `GET /lessons?cefr=a1` 分页连续；`GET /lessons/{code}/sentences` 有序且与该课 sentence_count 一致
 6. 客户端模拟流程：version 未变 → 零下载；manifest 对比本地 → 仅下载缺失文件

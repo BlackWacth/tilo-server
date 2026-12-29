@@ -178,7 +178,7 @@ erDiagram
 |---|---|---|
 | M1 | 工程骨架 + 注册/登录 + JWT 中间件 + Dockerfile | ✅ 完成（2026-12-29，commit df6a59b；含统一信封/错误码标准/API.md 对接文档；M1 交付的是 JWT 签发，拦截中间件随 M2 上线） |
 | M2 | ETL 跑通 word-atlas 导入 + lookup/sentences API | ✅ 完成（2026-12-29：ETL 覆盖率 93.9%，words/lookup/sentences + JWT 鉴权容器实测全过；设计见 docs/DESIGN_M2.md §9 验收记录，契约见 docs/API.md §3） |
-| M3 | 内容包版本化 + 音频分发 + 课程规划 | 🔨 进行中（设计完成 v0.2：docs/DESIGN_M3.md；用户已确认音频混合分发——按需接口+端侧缓存+设置页整包下载；新增课程规划 lessons 表 + 按课加载 API，§3） |
+| M3 | 内容包版本化 + 音频分发 + 课程规划 | 🔨 进行中（设计完成 v0.3：docs/DESIGN_M3.md；音频范围定稿——例句音频转端侧 TTS，仅保留单词发音 uk/us 120MB，按需接口+端侧缓存+设置页整包下载；课程规划 lessons 表 + 按课加载 API，§3） |
 | M4 | 进度同步 + 多设备 | ⬜ 未开始 |
 
 状态约定：⬜ 未开始 → 🔨 进行中 → ✅ 完成（写明完成日期与关键产出/commit；状态只在任务真正验收后改 ✅）。
