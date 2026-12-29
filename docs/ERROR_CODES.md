@@ -1,0 +1,49 @@
+# Tilo Server 错误码标准（v1）
+
+更新：2026-12-29
+
+## 1. 码段规划
+
+错误码为 **5 位整数**，按模块分段。各模块启动时在本文件登记，客户端对接以本文件为准。
+
+| 码段 | 模块 | 状态 |
+|---|---|---|
+| 10xxx | auth（注册/登录/token） | ✅ M1 已定义 |
+| 20xxx | 内容/词典/句子 | 预留（M2） |
+| 30xxx | 学情同步 | 预留（M4） |
+| 40000–40099 | 通用客户端错误（跨模块复用） | ✅ |
+| 50000+ | 服务器内部错误 | ✅ |
+
+**规则**：
+
+1. 错误码一经发布**不可变更含义、不可复用**，废弃只能标记 deprecated 并新增
+2. 每个错误码固定对应一个 HTTP 状态码（映射在下表）
+3. 代码中定义在 `internal/errs`，同步登记到本文件
+
+## 2. 通用错误
+
+| code | HTTP | message | 说明 |
+|---|---|---|---|
+| 40000 | 400 | invalid request | 请求体不是合法 JSON / 超过 1MB / 必填字段缺失 |
+| 40001 | 404 | resource not found | 路由不存在或资源不存在 |
+| 40002 | 405 | method not allowed | HTTP 方法不匹配 |
+| 50000 | 500 | internal server error | 未分类服务端错误（服务端日志有详情，响应不含内部信息） |
+
+## 3. auth 模块（10xxx）
+
+| code | HTTP | message | 触发场景 |
+|---|---|---|---|
+| 10001 | 409 | username already taken | 注册时用户名已存在（大小写不敏感判重） |
+| 10002 | 401 | invalid username or password | 登录失败（统一返回，不区分用户不存在/密码错误） |
+| 10003 | 400 | validation failed | 字段校验失败；`details` 为数组：`[{"field":"password","message":"must be 8-16 characters"}]` |
+| 10004 | 401 | token invalid | refresh token 不存在或格式非法 |
+| 10005 | 401 | token expired | refresh token 超过 30 天有效期 |
+| 10006 | 401 | refresh token revoked | refresh token 已被作废（已轮转/已登出/重放） |
+
+客户端对 `10004/10005/10006` 统一处理：跳转登录页，不做区分重试。
+
+## 4. 变更记录
+
+| 日期 | 变更 |
+|---|---|
+| 2026-12-29 | M1：建立码段规划，登记通用错误 + auth 10xxx |
