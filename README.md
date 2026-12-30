@@ -72,4 +72,4 @@ docker run --rm -e GOPROXY=https://goproxy.cn,direct \
 
 ## 部署（yecao）
 
-现网部署在 yecao（`68.64.176.196`）`/root/tilo-server`，`docker compose up -d` 即起（`18080->8080`，数据卷 `./data:/app/data`，`.env` 提供 `TILO_JWT_SECRET`）。完整流程、启停、验证与排错见 `works/deploy/tilo-server/DEPLOY_LOG.md`。
+现网部署在 yecao（`68.64.176.196`）`/root/tilo-server`：**systemd 跑裸二进制**（`bin/tilo-server` + `.env` + `data/`，监听 `:18080`），联调更新 = 编译二进制 → scp → `systemctl restart tilo-server`（~10s）；仓库仍保留 `docker-compose.yml` 作镜像部署备选。完整流程、启停、验证与排错见 `works/deploy/tilo-server/DEPLOY_LOG.md`。
