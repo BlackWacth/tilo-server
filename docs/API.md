@@ -51,6 +51,24 @@ Authorization: Bearer <access_token>
 - refresh token 有效期 **30 天**，一次一用（rotation）：每次刷新旧 token 立即作废并签发全新一对
 - 客户端建议：收到 `10004/10005/10006` 时用 refresh token 调 `/auth/refresh`；刷新失败则跳转登录页
 
+**哪些接口要带 token**：GET 和 POST **一样都要带**（不是只有写接口要）；token 只走 `Authorization` 请求头，不放 URL query。
+
+| 路由 | 认证 |
+|---|---|
+| `POST /api/v1/auth/register`、`/login`、`/refresh`、`/logout` | 无 |
+| `GET /healthz` | 无 |
+| `GET /api/v1/words/{id}`、`/lookup`、`/sentences`、`/lessons`、`/lessons/{code}/sentences` | **JWT（GET 也要）** |
+| `GET /api/v1/content/version`、`/content/manifest` | **JWT（GET 也要）** |
+| `POST /api/v1/sync/progress`、`GET /api/v1/sync/progress` | **JWT（GET 也要）** |
+| `GET /audio/{kind}/{file}`、`GET /content/db`、`GET /content/audio-pron.zip` | 无（公开静态资产，见 §4.3） |
+
+GET 带 token 示例：
+
+```bash
+curl -H "Authorization: Bearer <access_token>" \
+  https://tilo.sowhat.vip/api/v1/words/library
+```
+
 ## 2. Auth 模块（/auth）
 
 ### 2.1 字段规则

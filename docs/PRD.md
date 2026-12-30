@@ -15,13 +15,13 @@ tilo-server 的职责是**内容分发 + 账号体系 + 学情同步**，不是�
 
 | 项 | 选择 | 理由 |
 |---|---|---|
-| 语言 | Go 1.22+ | 成熟、部署简单（单二进制）、并发模型适合 IO 型服务 |
-| Web 框架 | chi（或标准库 net/http + chi router） | 轻量、生态成熟、中间件友好 |
-| 数据库 | SQLite（起步）→ PostgreSQL（上量后） | 起步零运维；用 database/sql 抽象，切换成本低 |
-| ORM | sqlc 或 GORM | sqlc 编译期生成 SQL 绑定，类型安全 |
-| 认证 | JWT（access + refresh）+ bcrypt 密码哈希 | 无状态、移动端友好 |
-| 词形还原 | 构建期预计算 lemma 索引（yelnatz/lemmatizer 或自建规则表） | 运行时点词查询只查表 |
-| 部署 | Docker + docker-compose | 与 NAS 现有体系一致 |
+| 语言 | Go 1.24 | 单静态二进制，部署简单 |
+| Web 框架 | 标准库 `net/http`（1.22+ 方法/路径模式路由）+ 自建中间件 | 无第三方路由框架；JWT/日志/panic 中间件在 `internal/api` |
+| 数据库 | SQLite（modernc.org/sqlite 纯 Go 驱动，无 CGO） | 零运维单文件；单连接（MaxOpenConns=1）；内容表可由 ETL 重建 |
+| 数据访问 | `database/sql` 手写 SQL + 迁移（`internal/store`） | 无 ORM / sqlc |
+| 认证 | JWT access（15min）+ refresh（30d，一次一用轮转）+ bcrypt cost 12 | 无状态、移动端友好 |
+| 词形还原 | 构建期自建规则表 + 词表校验，预计算 `lemma_index` | 运行时点词查询只查表 |
+| 部署 | yecao VPS：systemd 跑裸二进制（`:18080`）+ Pangolin Traefik 反代 `https://tilo.sowhat.vip` | 联调期迭代快（~10s 更新）；仓库保留 Dockerfile / docker-compose 作镜像部署备选 |
 
 ## 3. 总体架构
 
@@ -29,18 +29,19 @@ tilo-server 的职责是**内容分发 + 账号体系 + 学情同步**，不是�
 flowchart LR
     subgraph build[构建期（离线 ETL，非服务）]
         A[word-atlas.json\n7298 词 / 14600 例句] --> B[ETL 管道]
-        B --> C[(SQLite 内容库\nwords / sentences / lemma_index)]
-        B --> D[音频清单\nuk/us/ex mp3 + hash]
-        C --> E[版本化内容包 vN]
+        B --> C[(SQLite 内容库\nwords / sentences / lemma_index / lessons)]
+        B --> D[单词发音清单\n仅 uk/us mp3 + sha256（例句不发声，端侧 TTS）]
+        C --> E[内容包 content.db + manifest.json + audio-pron.zip]
     end
 
     subgraph server[tilo-server（运行时）]
-        API[chi HTTP API] --> AUTH[auth: 注册/登录/JWT]
+        API[net/http API] --> AUTH[auth: 注册/登录/JWT]
         API --> LOOKUP[GET /lookup\nlemma 归一 → 查词]
-        API --> SENT[GET /sentences\n按 CEFR/topic/句长筛选]
-        API --> SYNC[POST /sync/progress\n学情与分数上报]
-        API --> PKG[GET /packages/latest\n内容包版本与差量]
-        AUTH --> DB[(users / progress)]
+        API --> SENT[GET /sentences · /lessons\n筛选 + 课程分页]
+        API --> SYNC[POST/GET /sync/progress\n按条 LWW + rev 游标]
+        API --> PKG[GET /content/version · /content/manifest\n内容包版本与差量]
+        API --> STATIC[公开静态：/audio/{uk,us} · /content/db · /content/audio-pron.zip]
+        AUTH --> DB[(users / refresh_tokens / progress)]
         LOOKUP --> C2[(内容库)]
     end
 
@@ -57,16 +58,16 @@ sequenceDiagram
 
     rect rgb(240, 248, 255)
     note over App,S: 注册
-    App->>S: POST /api/v1/auth/register {username, email, password}
-    S->>S: 校验唯一性 + bcrypt(12) 哈希
-    S-->>App: 201 {user_id, access_token, refresh_token}
+    App->>S: POST /api/v1/auth/register {username, password}
+    S->>S: 校验 username（^[A-Za-z0-9_]{3,32}$）+ password（8-16）+ bcrypt(12)
+    S-->>App: 201 {user:{id,username,created_at}, tokens:{access_token(15min), refresh_token(30d), token_type, expires_in}}
     end
 
     rect rgb(240, 255, 240)
     note over App,S: 登录
-    App->>S: POST /api/v1/auth/login {email, password}
-    S->>S: bcrypt 比对
-    S-->>App: 200 {access_token(15min), refresh_token(30d), user}
+    App->>S: POST /api/v1/auth/login {username, password}
+    S->>S: bcrypt 比对（失败统一 10002）
+    S-->>App: 200 {user, tokens:{access_token(15min), refresh_token(30d)}}
     end
 
     rect rgb(255, 248, 240)
@@ -91,7 +92,7 @@ sequenceDiagram
 | POST | /api/v1/auth/login | - | 登录 |
 | POST | /api/v1/auth/refresh | - | 刷新 access token |
 | GET | /api/v1/words/{id} | ✅ | 词条详情（义项/例句/搭配/词族） |
-| GET | /api/v1/lookup?text=borrowed | ✅ | lemma 归一后查词；未命中返回 404 + 建议 |
+| GET | /api/v1/lookup?text=borrowed | ✅ | lemma 归一后查词；未命中返回 `20002`（正常业务态，客户端内置词典兜底） |
 | GET | /api/v1/sentences?cefr=a2&topic=daily&len_max=12&limit=50 | ✅ | 句子流列表（分页） |
 | GET | /api/v1/content/version | ✅ | 内容包版本摘要（manifest 载入内存） |
 | GET | /api/v1/content/manifest | ✅ | 差量文件清单（db + 14,596 条音频 sha256） |
@@ -102,6 +103,8 @@ sequenceDiagram
 | GET | /audio/{uk\|us}/{word}.mp3 | - | 单词发音静态分发（immutable；例句走端侧 TTS） |
 | GET | /content/db | - | content.db 内容包下载 |
 | GET | /content/audio-pron.zip | - | 发音整包 uk+us（设置页一键下载） |
+
+说明：Base URL 为 `https://tilo.sowhat.vip/api/v1`；表中认证 ✅ 的 GET/POST 均需 `Authorization: Bearer <access_token>`（GET 一样要，**不是**只有写接口要）；无认证的仅 auth 4 个接口、`/healthz` 与三条静态资源路由。完整契约以 `docs/API.md` 为准（本表为概览）。
 
 ## 6. 数据模型
 
@@ -114,10 +117,10 @@ erDiagram
 
     users {
         int id PK
-        string email UK
-        string username
+        string username UK
         string password_hash
         datetime created_at
+        datetime updated_at
     }
     refresh_tokens {
         int id PK
@@ -140,12 +143,15 @@ erDiagram
     }
     sentences {
         int id PK
-        string en
+        string en UK
         string zh
         string source_word_id FK
         string cefr
+        string topic
         int len_words
-        string audio_ref
+        string audio_ref "恒为空串（例句走端侧 TTS）"
+        int lesson_id FK
+        int lesson_order
     }
     lemma_index {
         string surface PK
@@ -162,11 +168,13 @@ erDiagram
     }
     progress {
         int user_id PK
-        string item_type
-        string item_id
+        string item_type PK "word / sentence"
+        string item_id PK "lemma / 句文内容指纹"
         json fsrs_state
         json read_scores
-        datetime updated_at
+        int deleted "tombstone"
+        datetime updated_at "客户端修改时刻（LWW 依据）"
+        int rev "服务端每用户单调递增（游标依据）"
     }
 ```
 
