@@ -1,6 +1,6 @@
 # Tilo Server API 对接文档（v1）
 
-版本：v1（覆盖 M1–M3）  
+版本：v1（覆盖 M1–M4）  
 更新：2026-12-30
 
 本文档是客户端对接的唯一依据。每个模块启动时在此追加对应章节，格式不变。
@@ -436,9 +436,141 @@ sequenceDiagram
     Note over App: 句子朗读：端侧 TTS；单词发音：本地缓存/在线拉取
 ```
 
-## 5. 附录
+## 5. 学情同步模块（/sync）
 
-### 5.1 token 生命周期时序
+M4：端侧离线优先，服务端只存**进度终态快照**（不解析 `fsrs_state`/`read_scores` 内部结构，不做 FSRS 调度与字段合并）。两个接口均需 JWT（Bearer access token，见 §1.2）。
+
+### 5.1 同步模型
+
+| 概念 | 约定 |
+|---|---|
+| 条目 | `(item_type, item_id)` 唯一确定，存一份终态快照：`fsrs_state` / `read_scores` / `deleted` / `updated_at` |
+| `item_type` | `word`（FSRS 卡片 + 单词跟读统计）或 `sentence`（句子跟读记录） |
+| `word` 的 `item_id` | 词条 lemma，同 §3.1 的 `id`（如 `library`；词表稳定） |
+| `sentence` 的 `item_id` | 客户端生成的内容指纹（建议 `sha256(归一化 en)[:16]`）；**不要用自增 sentence id**（ETL 重建会重排） |
+| `item_id` 格式 | `^[A-Za-z0-9_-]{1,64}$`；服务端不校验条目是否存在于当前内容库 |
+| 游标 `rev` | 服务端为**每个用户**独立分配、单调递增（只增不减）；客户端按账号保存 `sync_cursor` |
+| 冲突 | 按条目 LWW：比较 `updated_at`（客户端修改时刻，RFC3339 UTC，规范化为秒级）；时间戳相同则**服务端现有优先** |
+| 删除 | tombstone：`deleted=true` 的行保留并随拉取下发；MVP 不做 GC |
+| 字段语义 | `fsrs_state`/`read_scores` 为 opaque JSON（服务端只校验「是 JSON 对象且序列化 ≤4KB」）；推送缺省某字段 = 保持服务端现值（部分更新外壳） |
+
+### 5.2 POST /sync/progress — 批量推送（JWT）
+
+请求：
+
+| 字段 | 类型 | 必填 | 规则 |
+|---|---|---|---|
+| `items` | array | ✅ | 1–200 条；整体受 §1 请求体 1MB 上限约束 |
+| `items[].item_type` | string | ✅ | `word` / `sentence` |
+| `items[].item_id` | string | ✅ | `^[A-Za-z0-9_-]{1,64}$` |
+| `items[].updated_at` | string | ✅ | RFC3339（建议 UTC `...Z`；非 UTC 偏移会规范化为 UTC 存储）；**超前服务端时间 >5 分钟拒绝** |
+| `items[].fsrs_state` | object | ❌ | 缺省/null = 保持服务端现值；新建时默认 `{}`；JSON 对象且 ≤4KB |
+| `items[].read_scores` | object | ❌ | 同上 |
+| `items[].deleted` | boolean | ❌ | 缺省 = 保持服务端现值（新建默认 false） |
+
+```json
+{
+  "items": [
+    {
+      "item_type": "word",
+      "item_id": "library",
+      "fsrs_state": { "due": "2026-12-31T08:00:00Z", "stability": 3.2, "state": "Review" },
+      "read_scores": { "attempts": 4, "best": 92 },
+      "deleted": false,
+      "updated_at": "2026-12-30T09:11:02Z"
+    }
+  ]
+}
+```
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "results": [
+      { "item_type": "word", "item_id": "library", "status": "applied", "rev": 17, "updated_at": "2026-12-30T09:11:02Z" },
+      {
+        "item_type": "sentence", "item_id": "9f2c1a7be3d04c55", "status": "stale", "rev": 15, "updated_at": "2026-12-30T09:30:00Z",
+        "item": { "item_type": "sentence", "item_id": "9f2c1a7be3d04c55", "fsrs_state": {}, "read_scores": { "attempts": 3 }, "deleted": false, "updated_at": "2026-12-30T09:30:00Z", "rev": 15 }
+      }
+    ],
+    "server_time": "2026-12-30T09:40:00Z"
+  }
+}
+```
+
+逐条裁决（批内按出现顺序逐条执行）：
+
+1. 行不存在 → 插入，`applied`，分配新 `rev`。
+2. `incoming.updated_at > stored.updated_at` → 覆盖（含 `deleted`），分配新 `rev`，`applied`。
+3. `incoming.updated_at == stored.updated_at` 且生效内容一致 → **幂等 no-op**：`applied`，**`rev` 不变**；内容不一致 → `stale`（服务端现有优先）。
+4. `incoming.updated_at < stored.updated_at` → 不改库，`stale`，`item` 回传服务端当前行（客户端直接覆盖本地）。
+
+- 推送响应**不返回游标**：`rev` 只随条目给出；游标只由 §5.3 拉取推进（自己的推送会在后续拉取里作为回声出现，客户端按 `(updated_at, rev)` 比较后幂等跳过）。
+- `server_time` 供客户端校准时钟（相对偏差 >5 分钟会导致条目被拒）。
+
+错误：
+
+| code | 场景 |
+|---|---|
+| `30001` | 条目外壳校验失败（类型/键/时间/字段超限/超前时间/deleted 非布尔）；`details` 为 `[{"index":0,"field":"updated_at","message":"..."}]`，一次收集全部错误 |
+| `30003` | `items` 为空或超过 200 条 |
+| `40000` | 请求体不是合法 JSON / 字段类型错（如 `item_type` 传数字） |
+
+### 5.3 GET /sync/progress?since=<rev>&limit= — 增量拉取（JWT）
+
+| 参数 | 必填 | 说明 |
+|---|---|---|
+| `since` | ❌ | 游标（上次已消费的最大 `rev`，非负整数），缺省 0 = 全量恢复；非法 → `30002` |
+| `limit` | ❌ | 默认 200，范围 1–500；越界/非法 → `30002` |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "items": [
+      { "item_type": "word", "item_id": "library", "fsrs_state": { }, "read_scores": { }, "deleted": false,
+        "updated_at": "2026-12-30T09:11:02Z", "rev": 17 }
+    ],
+    "next_cursor": 17,
+    "has_more": false
+  }
+}
+```
+
+- 返回 `rev > since` 的行，按 `rev ASC`；`next_cursor` = 本页最后一条 rev（无数据时 = `since`）；`has_more=true` 时客户端继续用 `next_cursor` 翻页
+- 含 tombstone：`deleted=true` 表示该条目在另一端被删除，客户端应删除本地行（并同样推进游标）
+- 游标只在客户端消费完本页后推进；中途失败重拉本页是幂等的（终态快照）
+
+错误：`30002`（`since`/`limit` 非法）。
+
+### 5.4 客户端同步流程
+
+```mermaid
+sequenceDiagram
+    participant A as 设备 A
+    participant S as tilo-server
+    participant B as 设备 B（同账号）
+    Note over A: 离线学习写本地 + 入待推队列
+    A->>S: POST /sync/progress（≤200/批）
+    S-->>A: results（applied / stale + item）
+    Note over A: stale → 以服务端 item 覆盖本地；applied → 出队
+    B->>S: GET /sync/progress?since=cursorB
+    S-->>B: items + next_cursor + has_more
+    Note over B: 应用（含 deleted）并推进游标，直到 has_more=false
+    B->>S: POST /sync/progress（本地新变更）
+    A->>S: GET /sync/progress?since=cursorA（拿到 B 的变更）
+```
+
+收敛条件：待推队列为空且拉取 `has_more=false`。同步时机由客户端决定（登录后、前台恢复、Wi-Fi、手动），服务端无推送。
+
+## 6. 附录
+
+### 6.1 token 生命周期时序
 
 ```mermaid
 sequenceDiagram
@@ -453,10 +585,11 @@ sequenceDiagram
     Note over App: 保存新 token 对，重放原请求
 ```
 
-### 5.2 变更记录
+### 6.2 变更记录
 
 | 日期 | 变更 |
 |---|---|
 | 2026-12-29 | M1：信封格式、auth 4 个接口、healthz |
 | 2026-12-29 | M2：新增内容模块（words/lookup/sentences），JWT 鉴权生效，错误码 20001–20003 |
 | 2026-12-30 | M3：新增内容包版本（content/version、content/manifest）、静态分发（/audio/{kind}/{file}、/content/db、/content/audio-pron.zip）、课程规划（lessons、lessons/{code}/sentences）；例句 audio_ref 置恒空串走端侧 TTS；错误码 20004–20005 |
+| 2026-12-30 | M4：新增学情同步模块（§5）：POST/GET /sync/progress（rev 游标 + 按条 LWW + tombstone）；错误码 30001–30003；附录顺延为 §6 |

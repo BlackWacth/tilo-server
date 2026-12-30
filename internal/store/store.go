@@ -84,6 +84,20 @@ var migrations = []string{
 		sentence_count INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_lessons_cefr_order ON lessons(cefr, order_idx)`,
+
+	// M4 进度表：客户端进度终态快照（word/sentence），rev 为每用户单调递增的同步游标
+	`CREATE TABLE IF NOT EXISTS progress (
+		user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		item_type   TEXT NOT NULL,
+		item_id     TEXT NOT NULL,
+		fsrs_state  TEXT NOT NULL DEFAULT '{}',
+		read_scores TEXT NOT NULL DEFAULT '{}',
+		deleted     INTEGER NOT NULL DEFAULT 0,
+		updated_at  TEXT NOT NULL,
+		rev         INTEGER NOT NULL,
+		PRIMARY KEY (user_id, item_type, item_id)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_progress_user_rev ON progress(user_id, rev)`,
 }
 
 // Open 打开（必要时创建）SQLite 数据库并执行迁移。

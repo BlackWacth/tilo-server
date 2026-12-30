@@ -18,6 +18,7 @@ import (
 	"github.com/BlackWacth/tilo-server/internal/lesson"
 	"github.com/BlackWacth/tilo-server/internal/sentence"
 	"github.com/BlackWacth/tilo-server/internal/store"
+	progresssync "github.com/BlackWacth/tilo-server/internal/sync"
 	"github.com/BlackWacth/tilo-server/internal/word"
 )
 
@@ -58,6 +59,7 @@ func main() {
 	wordH := word.NewHandler(db)
 	sentenceH := sentence.NewHandler(db)
 	lessonH := lesson.NewHandler(db)
+	syncH := progresssync.NewHandler(db)
 	contentH := content.Load(filepath.Dir(dbPath))
 	authed := func(h http.HandlerFunc) http.Handler {
 		return api.JWTMiddleware([]byte(jwtSecret), h)
@@ -70,6 +72,9 @@ func main() {
 	mux.Handle("GET /api/v1/lessons/{code}/sentences", authed(lessonH.Sentences))
 	mux.Handle("GET /api/v1/content/version", authed(contentH.Version))
 	mux.Handle("GET /api/v1/content/manifest", authed(contentH.Manifest))
+	// M4：学情同步（JWT）——进度快照批量推送 + rev 游标增量拉取
+	mux.Handle("POST /api/v1/sync/progress", authed(syncH.Push))
+	mux.Handle("GET /api/v1/sync/progress", authed(syncH.Pull))
 	// M3 静态资产公开路由（无 JWT）：immutable 缓存与鉴权头互斥，资产本身公开
 	mux.Handle("GET /audio/{kind}/{file}", http.HandlerFunc(contentH.Audio))
 	mux.Handle("GET /content/db", http.HandlerFunc(contentH.DB))

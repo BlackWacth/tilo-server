@@ -54,4 +54,9 @@ var (
 	ErrInvalidQuery    = New(20003, 400, "invalid query params")
 	ErrContentNotReady = New(20004, 503, "content not ready")
 	ErrResNotFound     = New(20005, 404, "resource not found")
+
+	// sync 模块（30xxx）：进度同步
+	ErrSyncItemInvalid   = New(30001, 400, "invalid sync item")
+	ErrSyncCursor        = New(30002, 400, "invalid cursor")
+	ErrSyncBatchTooLarge = New(30003, 400, "batch too large")
 )

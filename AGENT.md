@@ -22,7 +22,7 @@ Tilo 服务端：「以句子为中心」的英语学习 App 后端——内容�
 | `docs/DESIGN_M1.md` | M1 设计：分层职责、注册/登录/token 轮转（含图） |
 | `docs/DESIGN_M2.md` | M2 设计：ETL 管道、lemma 策略、lookup/sentences API（含图） |
 | `docs/DESIGN_M3.md` | M3 设计+验收：音频资产、内容包版本/manifest、课程规划、静态分发（含图） |
-| `docs/DESIGN_M4.md` | M4 设计（定稿 v0.2）：进度同步 + 多设备（rev 游标、按条 LWW、tombstone、稳定键） |
+| `docs/DESIGN_M4.md` | M4 设计+验收：进度同步 + 多设备（rev 游标、按条 LWW、tombstone、稳定键） |
 
 ## 目录与依赖方向
 
@@ -34,6 +34,7 @@ internal/word/    /words/{id}、/lookup（M2）
 internal/sentence/ /sentences 句子流（M2）
 internal/lesson/  /lessons 列表、/lessons/{code}/sentences（M3，课程由 ETL 生成）
 internal/content/ manifest 加载 + content/version、content/manifest + 静态分发 /audio /content（M3，公开无 JWT）
+internal/sync/    /sync/progress 推送/拉取（M4：rev 游标 + 按条 LWW + tombstone；包名 sync，main.go 里别名 progresssync）
 internal/errs/    统一业务错误（code + HTTP 状态 + 字段级 details）
 internal/store/   SQLite 迁移与仓库层（ErrNotFound/ErrDuplicate 语义错误）
 internal/etl/     构建期：word-atlas 导入 + 课程生成 + 内容包打包（M2/M3）
@@ -68,6 +69,15 @@ docker build -t tilo-server .
 docker run -d --name tilo-test -p 18080:8080 -e TILO_JWT_SECRET=test-secret \
   -v "$PWD/data":/app/data tilo-server
 ```
+
+## 易错点（M4 踩过）
+
+1. `progress.rev` 每用户独立单调（事务内 `SELECT COALESCE(MAX(rev),0)+1 WHERE user_id=?`），不是全局序列；断言 rev 精确值要用新注册用户
+2. 拉取 `limit` 上限 500（默认 200），`since/limit` 非法统一 `30002`；`limit` 不是 `30001` 的条目错误
+3. 推送**不返回游标**：游标只由 pull 推进；自己的推送会在后续 pull 回声，客户端幂等跳过；`applied` 但内容/时间戳都没变时 rev 不变（幂等 no-op）
+4. `deleted` 用 `json.RawMessage` 手动解析，非布尔走 `30001`（否则整个请求解码失败变成 `40000`）；`item_type` 等字段类型错仍然走 `40000`
+5. `updated_at` 接受任意 RFC3339 偏移，服务端规范化为 UTC 秒级存储后再 LWW 比较；超前 server_time >5min 拒绝（30001）
+6. 给 API.md 加新章节时附录要顺延（M4 同步模块是 §5，附录变 §6）
 
 ## 易错点（M3 踩过）
 

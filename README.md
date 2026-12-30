@@ -8,14 +8,14 @@ Tilo 服务端：内容分发 + 账号体系 + 学情同步。Go 1.24（标准�
 - M1 设计文档：[docs/DESIGN_M1.md](docs/DESIGN_M1.md)
 - M2 设计文档：[docs/DESIGN_M2.md](docs/DESIGN_M2.md)（ETL/词条/句子）
 - M3 设计文档：[docs/DESIGN_M3.md](docs/DESIGN_M3.md)（内容包版本/音频分发/课程规划）
-- M4 设计文档：[docs/DESIGN_M4.md](docs/DESIGN_M4.md)（进度同步 + 多设备，设计定稿）
+- M4 设计文档：[docs/DESIGN_M4.md](docs/DESIGN_M4.md)（进度同步 + 多设备）
 
 ## 里程碑
 
 - [x] M1：工程骨架 + 统一信封/错误码 + 注册/登录/JWT/refresh 轮转
 - [x] M2：ETL 导入 word-atlas（覆盖率 93.9%）+ words/lookup/sentences API + JWT 鉴权中间件
 - [x] M3：内容包版本化 + 单词发音分发（uk/us 14,596 文件）+ 课程规划（1,508 课）+ 按课加载 API
-- [ ] M4：进度同步 + 多设备（🔨 设计定稿，实现未开始）
+- [x] M4：进度同步 + 多设备（rev 游标 + 按条 LWW + tombstone；word/sentence 终态快照；POST/GET /api/v1/sync/progress）
 
 ## 快速开始
 
@@ -65,5 +65,6 @@ docker run --rm -e GOPROXY=https://goproxy.cn,direct \
 | `internal/sentence` | /sentences 句子流 |
 | `internal/lesson` | /lessons 课程列表、/lessons/{code}/sentences |
 | `internal/content` | manifest 加载 + content/version、content/manifest + /audio /content 静态分发（公开无 JWT，immutable） |
+| `internal/sync` | /sync/progress 推送（按条 LWW 裁决 + rev 分配）与增量拉取（M4） |
 
 依赖方向：`cmd → auth → store`，`cmd → api`；`api` 与 `auth` 互不依赖。新增模块 checklist 见 DESIGN_M1.md §6。
