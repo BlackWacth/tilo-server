@@ -3,7 +3,7 @@
 版本：v0.1（草案）  
 日期：2026-12-29  
 
-> **当前进度**：M1 ✅ 已完成 · M2 ✅ 已完成（2026-12-29）· M3 🔨 进行中（设计完成）· M4 ⬜ 未开始 —— 详细状态与产出见 §9 里程碑表（每次任务结束更新）。
+> **当前进度**：M1 ✅ 已完成 · M2 ✅ 已完成（2026-12-29）· M3 ✅ 已完成（2026-12-30）· M4 ⬜ 未开始 —— 详细状态与产出见 §9 里程碑表（每次任务结束更新）。
 
 ## 1. 定位
 
@@ -93,11 +93,15 @@ sequenceDiagram
 | GET | /api/v1/words/{id} | ✅ | 词条详情（义项/例句/搭配/词族） |
 | GET | /api/v1/lookup?text=borrowed | ✅ | lemma 归一后查词；未命中返回 404 + 建议 |
 | GET | /api/v1/sentences?cefr=a2&topic=daily&len_max=12&limit=50 | ✅ | 句子流列表（分页） |
-| GET | /api/v1/packages/latest | ✅ | 当前内容包版本 + 清单 hash |
-| GET | /api/v1/packages/{ver}/manifest | ✅ | 差量文件清单 |
+| GET | /api/v1/content/version | ✅ | 内容包版本摘要（manifest 载入内存） |
+| GET | /api/v1/content/manifest | ✅ | 差量文件清单（db + 14,596 条音频 sha256） |
+| GET | /api/v1/lessons?cefr=a1&after=50&limit=50 | ✅ | 课程列表（游标分页） |
+| GET | /api/v1/lessons/{code}/sentences | ✅ | 按课拉取句子 |
 | POST | /api/v1/sync/progress | ✅ | 上报学习/跟读分数/FSRS 状态快照 |
 | GET | /api/v1/sync/progress | ✅ | 拉取云端进度（多设备） |
-| GET | /media/audio/{uk|us|ex}/{word}.mp3 | - | 音频静态分发（可挂 CDN） |
+| GET | /audio/{uk\|us}/{word}.mp3 | - | 单词发音静态分发（immutable；例句走端侧 TTS） |
+| GET | /content/db | - | content.db 内容包下载 |
+| GET | /content/audio-pron.zip | - | 发音整包 uk+us（设置页一键下载） |
 
 ## 6. 数据模型
 
@@ -106,6 +110,7 @@ erDiagram
     users ||--o{ progress : has
     words ||--o{ sentences : "source of"
     words ||--o{ lemma_index : "target of"
+    lessons ||--o{ sentences : "lesson_id"
 
     users {
         int id PK
@@ -146,6 +151,15 @@ erDiagram
         string surface PK
         string word_id FK
     }
+    lessons {
+        int id PK
+        string code UK
+        string title
+        string cefr
+        string topic
+        int order_idx
+        int sentence_count
+    }
     progress {
         int user_id PK
         string item_type
@@ -161,9 +175,10 @@ erDiagram
 1. 拉取 `data/word-atlas.json`（7,298 词，CC BY 4.0，需署名）
 2. 例句平铺生成 `sentences` 表：~14,600 句，标注来源词 / CEFR / 句长
 3. 用 lemmatizer 生成 `lemma_index`（borrowed→borrow, books→book …），含小写归一
-4. 音频按 `audio/{uk,us,ex}/{word}.mp3` 整理进静态目录 + 生成带 hash 的 manifest
-5. 内容包版本化：`v1.zip`（SQLite 只读包 + 音频清单），差量按 manifest 对比
-6. 授权合规：数据集与音频 CC BY 4.0 → app 内「关于」页加署名
+4. 单词发音按 `audio/{uk,us}/{word}.mp3` 整理（例句音频不采用，走端侧 TTS）+ 生成带 sha256 的 manifest（version 由内容哈希推导）
+5. 内容包版本化：`content.db`（只读内容四表）+ `manifest.json` + `audio-pron.zip`，客户端按 version/manifest 做全量替换（db）与文件级差量（音频）
+6. 课程规划：按 `(cefr, topic)` 分组、句长升序、每课 10 句生成 `lessons` 表 + 按课加载 API
+7. 授权合规：数据集与音频 CC BY 4.0 → app 内「关于」页加署名
 
 ## 8. 非目标（MVP 明确不做）
 
@@ -178,7 +193,7 @@ erDiagram
 |---|---|---|
 | M1 | 工程骨架 + 注册/登录 + JWT 中间件 + Dockerfile | ✅ 完成（2026-12-29，commit df6a59b；含统一信封/错误码标准/API.md 对接文档；M1 交付的是 JWT 签发，拦截中间件随 M2 上线） |
 | M2 | ETL 跑通 word-atlas 导入 + lookup/sentences API | ✅ 完成（2026-12-29：ETL 覆盖率 93.9%，words/lookup/sentences + JWT 鉴权容器实测全过；设计见 docs/DESIGN_M2.md §9 验收记录，契约见 docs/API.md §3） |
-| M3 | 内容包版本化 + 音频分发 + 课程规划 | 🔨 进行中（设计完成 v0.3：docs/DESIGN_M3.md；音频范围定稿——例句音频转端侧 TTS，仅保留单词发音 uk/us 120MB，按需接口+端侧缓存+设置页整包下载；课程规划 lessons 表 + 按课加载 API，§3） |
+| M3 | 内容包版本化 + 音频分发 + 课程规划 | ✅ 完成（2026-12-30，commit 0d58ae3；设计见 docs/DESIGN_M3.md §9 验收记录：音频 uk/us 各 7,298 文件 sha256 抽验 100/100 一致、content.db 9MB / manifest version `2c215e0f4047` / pron.zip 120MB、lessons 1,508 课、容器端到端 35 项断言全过；契约见 docs/API.md §4） |
 | M4 | 进度同步 + 多设备 | ⬜ 未开始 |
 
 状态约定：⬜ 未开始 → 🔨 进行中 → ✅ 完成（写明完成日期与关键产出/commit；状态只在任务真正验收后改 ✅）。
@@ -189,11 +204,16 @@ erDiagram
 tilo-server/
 ├── cmd/server/main.go
 ├── internal/
-│   ├── api/        # 路由 + handler + 中间件
+│   ├── api/        # 统一信封 + 中间件（日志/panic/JWT）
 │   ├── auth/       # 注册/登录/JWT/bcrypt
-│   ├── etl/        # 构建期 word-atlas 导入（go run ./internal/etl）
-│   ├── store/      # sqlc 生成 + 迁移
-│   └── media/      # 音频静态服务
+│   ├── word/       # /words/{id}、/lookup
+│   ├── sentence/   # /sentences 句子流
+│   ├── lesson/     # /lessons 课程列表、按课句子（M3）
+│   ├── content/    # manifest 加载 + version/manifest + 音频/content.db/pron.zip 静态分发（M3）
+│   ├── etl/        # 构建期导入 + 课程生成 + 内容包打包（go run ./internal/etl -with-audio）
+│   ├── errs/       # 业务错误码
+│   └── store/      # SQLite 迁移与仓库层
+├── scripts/        # fetch-atlas.sh（词库）、fetch-audio.sh（uk/us 音频）
 ├── docs/PRD.md
 ├── Dockerfile
 ├── docker-compose.yml

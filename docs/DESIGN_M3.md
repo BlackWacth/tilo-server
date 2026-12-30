@@ -1,8 +1,8 @@
 # M3 设计文档 — 音频资产接入 + 内容包版本化 + 音频分发 + 课程规划
 
-版本：v0.3（设计稿；v0.3 按用户确认定稿音频范围：例句音频转端侧 TTS，仅保留单词发音 uk/us）  
-日期：2026-12-29  
-状态：设计完成，实现未开始
+版本：v0.3（设计定稿 + 实现验收）  
+日期：2026-12-29（设计） / 2026-12-30（实现验收）  
+状态：✅ 实现完成并验收（commit 0d58ae3，验收见 §9）
 
 对应 PRD 里程碑 M3：**内容包版本化 + 音频分发 + 课程规划**（客户端侧的跟读录音/sherpa-onnx 属客户端 M3，不在本文档范围）。
 契约在实现验收后落入 `docs/API.md`，错误码见 `docs/ERROR_CODES.md`。
@@ -245,3 +245,20 @@ scripts/
 5. `GET /lessons?cefr=a1` 分页连续；`GET /lessons/{code}/sentences` 有序且与该课 sentence_count 一致
 6. 客户端模拟流程：version 未变 → 零下载；manifest 对比本地 → 仅下载缺失文件
 7. `go vet` / `go build` / 镜像构建通过；API.md、ERROR_CODES.md、PRD 里程碑同步更新
+
+## 9. 验收记录（2026-12-30 实测，commit 0d58ae3）
+
+| 项 | 结果 |
+|---|---|
+| 1. fetch-audio.sh 抽验 | ✅ `data/audio/{uk,us}` 各 7,298 个 mp3（合计 156MB 磁盘占用 / 126,122,090 字节音频）；对照上游 PUBLIC_MANIFEST.json 随机 100 个文件 sha256 **100/100 一致** |
+| 2. ETL `-with-audio` | ✅ content.db=8,945,664 bytes、audio files=14,596、packs=1、version=`2c215e0f4047`；**重跑版本号稳定**（两次均 `2c215e0f4047`）；sentences 14,589 句 `audio_ref` 全空串；lessons 1,508 课（a1×166 / a2×216 / b1×301 / b2×432 / c1×330 / c2×63），每课 ≤10 句、14,589 句全部编课（unassigned=0） |
+| 3. 静态音频路由 | ✅ `GET /audio/uk/library.mp3` 200、`Content-Type: audio/mpeg`、`Cache-Control: public, max-age=31536000, immutable`，字节与磁盘一致（8,193）；`us` 正常；HEAD 无 body；Range 206；`/audio/ex/library.mp3` → 404 `20005`；非法 word_id / 穿越路径（含原始 `../` 与 `%2F` 编码）均被拒，无泄漏 |
+| 4. content.db 独立性 | ✅ 仅 content 四表（words 7,298 / sentences 14,589 / lemma_index 9,128 / lessons 1,508），无 users/refresh_tokens；manifest `db.sha256` 与磁盘一致；14596 条音频清单文件/大小全对齐 |
+| 5. lessons API | ✅ `?cefr=a1&limit=5` 返回 5 条 + 游标；a1 共 166 课分 2 页连续无重叠；`topic` 过滤生效；缺 cefr / 非法 cefr / limit=101 / after=-1 → 400 `20003`；`/lessons/a1-arts-01/sentences` 10 条与 `sentence_count` 一致、`audio_ref` 空；不存在课程 → 404 `20005`；无 token → 401 `10004` |
+| 6. 客户端模拟 | ✅ version 未变零下载；manifest 磁盘文件 0 缺失 0 大小不符（差量仅需比对 sha256）；content/version 返回 `{version, generated_at, audio:{files,bytes}, packs}`，manifest 返回完整清单（2.7MB） |
+| 7. 构建与回归 | ✅ `go vet ./...` + `go build ./...` + `docker build` 通过；容器挂载 data 卷实测 35 项断言全过（含 M2 回归：words/library、lookup borrowed→borrow、sentences `audio_ref` 空）；API.md §4 / ERROR_CODES.md 20004–20005 / PRD / README 同步 |
+
+实现说明（与设计稿的差异）：
+- 静态音频分发落在 `internal/content/static.go`（设计稿 §7 原列 `internal/media`，合并进 content 包，少一个包一层依赖）
+- 章节引用：`docs/API.md §4` 为 M3 契约全章（4.1 内容包版本 / 4.2 课程规划 / 4.3 静态资源 / 4.4 客户端流程）
+- ETL 用 `docker run --user $(id -u):$(id -g)` 运行，产物属主保持 Hunter:Users（避免 root 文件）
