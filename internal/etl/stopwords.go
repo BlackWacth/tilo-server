@@ -1,4 +1,4 @@
-package main
+package etl
 
 // stopwords 功能词表：冠词/代词/助动词/介词/连词等。
 // 句中出现时不参与 lemma 索引、不计入未覆盖；点词查询由客户端内置虚词词典兜底（PRD 既定方案）。

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/BlackWacth/tilo-server/internal/api"
 	"github.com/BlackWacth/tilo-server/internal/errs"
@@ -55,36 +56,55 @@ func (m *Manifest) Save(path string) error {
 	return os.WriteFile(path, raw, 0o644)
 }
 
-// Handler 内容包分发。manifest 在启动时加载；缺失时端点返回 20004
-// （服务端未跑 ETL -with-audio）；运行中重跑 ETL 需重启进程以刷新。
+// Handler 内容包分发。manifest 在启动时加载；缺失时端点返回 20004。
+// 运行中内容更新（内置 updater 或手动替换 data/content）后可调用 Reload 刷新内存 manifest。
 type Handler struct {
 	dataDir  string
+	mu       sync.RWMutex
 	manifest *Manifest
 }
 
 // Load 加载 manifest；文件不存在不视为致命（20004 在端点内报）。
 func Load(dataDir string) *Handler {
 	h := &Handler{dataDir: dataDir}
-	raw, err := os.ReadFile(filepath.Join(dataDir, "content", "manifest.json"))
+	if err := h.Reload(); err != nil {
+		log.Printf("content: load manifest.json: %v (端点将返回 20004)", err)
+	}
+	return h
+}
+
+// Reload 重新读取 manifest.json 到内存（内容包更新后调用，线程安全）。
+func (h *Handler) Reload() error {
+	raw, err := os.ReadFile(filepath.Join(h.dataDir, "content", "manifest.json"))
 	if err != nil {
-		return h
+		h.mu.Lock()
+		h.manifest = nil
+		h.mu.Unlock()
+		return err
 	}
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
-		log.Printf("content: parse manifest.json: %v", err)
-		return h
+		return err
 	}
+	h.mu.Lock()
 	h.manifest = &m
-	return h
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *Handler) current() *Manifest {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.manifest
 }
 
 // Version GET /api/v1/content/version — 客户端启动时比对本地版本，未变则零下载。
 func (h *Handler) Version(w http.ResponseWriter, _ *http.Request) {
-	if h.manifest == nil {
+	m := h.current()
+	if m == nil {
 		api.WriteError(w, errs.ErrContentNotReady)
 		return
 	}
-	m := h.manifest
 	api.WriteOK(w, http.StatusOK, map[string]any{
 		"version":      m.Version,
 		"generated_at": m.GeneratedAt,
@@ -95,9 +115,10 @@ func (h *Handler) Version(w http.ResponseWriter, _ *http.Request) {
 
 // Manifest GET /api/v1/content/manifest — 完整清单，客户端按 sha256 差量下载缺失文件。
 func (h *Handler) Manifest(w http.ResponseWriter, _ *http.Request) {
-	if h.manifest == nil {
+	m := h.current()
+	if m == nil {
 		api.WriteError(w, errs.ErrContentNotReady)
 		return
 	}
-	api.WriteOK(w, http.StatusOK, h.manifest)
+	api.WriteOK(w, http.StatusOK, m)
 }

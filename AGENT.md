@@ -23,11 +23,15 @@ Tilo 服务端：「以句子为中心」的英语学习 App 后端——内容�
 | `docs/DESIGN_M2.md` | M2 设计：ETL 管道、lemma 策略、lookup/sentences API（含图） |
 | `docs/DESIGN_M3.md` | M3 设计+验收：音频资产、内容包版本/manifest、课程规划、静态分发（含图） |
 | `docs/DESIGN_M4.md` | M4 设计+验收：进度同步 + 多设备（rev 游标、按条 LWW、tombstone、稳定键） |
+| `docs/CONTENT_UPDATE.md` | 内容自动更新 + 内置 ETL：配置、流水线、备份/回滚、上游删词删句处理、更新记录 |
+| `docs/CHANGELOG.md` | 应用版本变更记录（每次 commit 必须追加） |
 
 ## 目录与依赖方向
 
 ```
-cmd/server/       入口：配置、路由注册（新模块在此加一行 mux.HandleFunc）、优雅退出
+cmd/server/       入口：配置、路由注册（新模块在此加一行 mux.HandleFunc）、优雅退出；
+                  子命令 etl（内置 ETL）/ update-content（手动更新）/ version
+cmd/etl/          构建期 ETL CLI（与 internal/etl 同源；服务器上可用 tilo-server etl 替代）
 internal/api/     统一响应信封 WriteOK/WriteError、JSON 解码(1MB上限)、日志/panic/JWT 中间件；不含业务
 internal/auth/    注册/登录/JWT 签发/refresh 轮转（Handler + Service）
 internal/word/    /words/{id}、/lookup（M2）
@@ -37,7 +41,9 @@ internal/content/ manifest 加载 + content/version、content/manifest + 静态�
 internal/sync/    /sync/progress 推送/拉取（M4：rev 游标 + 按条 LWW + tombstone；包名 sync，main.go 里别名 progresssync）
 internal/errs/    统一业务错误（code + HTTP 状态 + 字段级 details）
 internal/store/   SQLite 迁移与仓库层（ErrNotFound/ErrDuplicate 语义错误）
-internal/etl/     构建期：word-atlas 导入 + 课程生成 + 内容包打包（M2/M3）
+internal/etl/     内容 ETL 库：word-atlas 导入 + 课程生成 + 内容包打包（CLI 与服务端共用）
+internal/updater/ 内容自动更新流水线：检查上游 main → 下载校验 → staging ETL → 备份/切换/报告（内置定时器）
+internal/version/ 应用版本号（SemVer，scripts/bump-version.sh 修改）
 ```
 
 依赖方向：`cmd → auth → store`，`cmd → api`；**api 与 auth 互不依赖**（路由组装在 main.go）。
@@ -49,6 +55,8 @@ internal/etl/     构建期：word-atlas 导入 + 课程生成 + 内容包打包
 3. 密码 8–16 位（产品要求）；bcrypt cost 12；refresh token 只存 SHA-256、一次一用轮转；登录失败统一 10002 防枚举
 4. 时间一律 RFC3339 UTC 字符串；SQLite 单连接（MaxOpenConns=1），迁 PostgreSQL 时再放开
 5. 对外文档（API.md/ERROR_CODES.md）与代码同步改，不允许代码先行文档滞后合并
+6. **版本管理**：每次 commit 必须递增 `internal/version/version.go` 的版本（`scripts/bump-version.sh [patch|minor|major]`：小修/文档 patch+1，新功能/接口变更 minor+1，大型重构 major+1）并在 `docs/CHANGELOG.md` 追加一行；提交前可跑 `scripts/check-version.sh`
+7. 内容数据（content.db/音频）由内置 ETL + 自动更新维护，不要手改 `data/content/*`；更新流程见 docs/CONTENT_UPDATE.md
 
 ## 构建/验证（本机无 Go，一律走 Docker）
 
@@ -56,19 +64,29 @@ internal/etl/     构建期：word-atlas 导入 + 课程生成 + 内容包打包
 # 编译检查。GOPROXY 必须显式设 goproxy.cn（默认代理在本机网络近乎零速）；go 卷是依赖缓存
 docker run --rm -e GOPROXY=https://goproxy.cn,direct \
   -v "$PWD":/src -v ~/.hermes/cache/scratch/tilo-go-cache:/go \
-  -w /src golang:1.24-alpine sh -c 'go vet ./... && go build ./... && echo BUILD_OK'
+  -w /src golang:1.24-alpine sh -c 'gofmt -l . && go vet ./... && go build ./... && go test ./... && echo BUILD_OK'
 
 # 构建期数据 + ETL（带音频需先 scripts/fetch-audio.sh，生成 data/audio/{uk,us}）
 # 关键：--user "$(id -u):$(id -g)" + HOME=/tmp，否则容器以 root 产出 data/content/* 归 root
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOPROXY=https://goproxy.cn,direct \
   -v "$PWD":/src -v ~/.hermes/cache/scratch/tilo-go-cache:/go -w /src \
-  golang:1.24-alpine go run ./internal/etl -source data/word-atlas.json -db data/tilo.db -with-audio
+  golang:1.24-alpine go run ./cmd/etl -source data/word-atlas.json -db data/tilo.db -with-audio
+# 也可用部署后的二进制：tilo-server etl -source ... -db ... -with-audio
 
 # 镜像构建 + 容器实测接口（data 卷必须挂进 /app/data：tilo.db + content/ + audio/）
 docker build -t tilo-server .
 docker run -d --name tilo-test -p 18080:8080 -e TILO_JWT_SECRET=test-secret \
   -v "$PWD/data":/app/data tilo-server
 ```
+
+## 易错点（内容更新/0.1.0 新增）
+
+1. 打包 `content.db` 时必须剥离 `users/refresh_tokens/progress` 三张用户表——`progress` 也是用户数据，漏剥会把进度泄漏进内容包并导致 version 随用户数据乱变
+2. `content.db` 的内容表替换在 `internal/updater` 里用 `ATTACH staging AS stg` + 单事务 `DELETE/INSERT SELECT`，靠 `store.Open` 的 `MaxOpenConns=1` 保证顺序；更新期间请求会短暂排队（秒级）
+3. 应用更新后内存 manifest 要 `content.Handler.Reload()`（mutex 保护）；手动 `tilo-server update-content` 是独立进程，**运行中的服务需重启**才能刷新
+4. 音频目录整目录替换（`data/audio.prev` → 成功即删）解决上游删除的孤儿 mp3；不要再用「只增不删」的 fetch 覆盖方式做更新
+5. 更新下载/校验失败必须零副作用（先 staging 全量校验再碰线上）；测试用 httptest 模拟 GitHub API + tarball + PUBLIC_MANIFEST（见 internal/updater/updater_test.go）
+6. 运行镜像（alpine）内置 HTTPS 调用需要 `apk add ca-certificates`（Dockerfile 已加），`TZ` 需要 tzdata
 
 ## 易错点（M4 踩过）
 

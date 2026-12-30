@@ -9,6 +9,8 @@ Tilo 服务端：内容分发 + 账号体系 + 学情同步。Go 1.24（标准�
 - M2 设计文档：[docs/DESIGN_M2.md](docs/DESIGN_M2.md)（ETL/词条/句子）
 - M3 设计文档：[docs/DESIGN_M3.md](docs/DESIGN_M3.md)（内容包版本/音频分发/课程规划）
 - M4 设计文档：[docs/DESIGN_M4.md](docs/DESIGN_M4.md)（进度同步 + 多设备）
+- 内容自动更新 + 内置 ETL：[docs/CONTENT_UPDATE.md](docs/CONTENT_UPDATE.md)
+- 版本变更记录：[docs/CHANGELOG.md](docs/CHANGELOG.md)（当前 `0.1.0`）
 
 ## 里程碑
 
@@ -28,7 +30,7 @@ scripts/fetch-audio.sh          # 单词发音 uk/us（~120MB，输出 data/audi
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -e GOPROXY=https://goproxy.cn,direct \
   -v "$PWD":/src -v ~/.hermes/cache/scratch/tilo-go-cache:/go -w /src \
-  golang:1.24-alpine go run ./internal/etl -source data/word-atlas.json -db data/tilo.db -with-audio
+  golang:1.24-alpine go run ./cmd/etl -source data/word-atlas.json -db data/tilo.db -with-audio
 # 产出：data/tilo.db（运行库）、data/content/{content.db,manifest.json,audio-pron.zip}
 
 # 2) 构建镜像并运行
@@ -51,6 +53,12 @@ docker run --rm -e GOPROXY=https://goproxy.cn,direct \
 | `TILO_ADDR` | `:8080` | 监听地址 |
 | `TILO_DB_PATH` | `data/tilo.db` | SQLite 路径（自动建目录/建表） |
 | `TILO_JWT_SECRET` | dev 值（打警告） | JWT 签名密钥，生产必设 |
+| `TILO_CONTENT_AUTO_UPDATE` | 关 | 内置内容自动更新：`1` 启用（见 docs/CONTENT_UPDATE.md） |
+| `TILO_CONTENT_UPDATE_AT` | `04:30` | 每天检查上游的本地时刻 `HH:MM`（需设 `TZ`） |
+| `TILO_CONTENT_UPDATE_EVERY_DAYS` | `1` | 最小检查间隔天数（2 = 每两天） |
+| `TILO_CONTENT_REPO` | `designfuchen/word-atlas` | 上游仓库（镜像/fork 时改） |
+
+子命令：`tilo-server etl ...`（内置 ETL）、`tilo-server update-content [--check|--force]`（手动检查/更新）、`tilo-server version`。
 
 ## 模块
 
@@ -67,6 +75,9 @@ docker run --rm -e GOPROXY=https://goproxy.cn,direct \
 | `internal/lesson` | /lessons 课程列表、/lessons/{code}/sentences |
 | `internal/content` | manifest 加载 + content/version、content/manifest + /audio /content 静态分发（公开无 JWT，immutable） |
 | `internal/sync` | /sync/progress 推送（按条 LWW 裁决 + rev 分配）与增量拉取（M4） |
+| `internal/updater` | 内容自动更新流水线（检查上游 main/下载校验/备份切换/报告/定时器） |
+| `internal/version` | 应用版本号（SemVer；`scripts/bump-version.sh`） |
+| `cmd/etl` | 构建期 ETL CLI（与 `internal/etl` 同源） |
 
 依赖方向：`cmd → auth → store`，`cmd → api`；`api` 与 `auth` 互不依赖。新增模块 checklist 见 DESIGN_M1.md §6。
 

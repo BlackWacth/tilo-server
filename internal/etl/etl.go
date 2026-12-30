@@ -1,14 +1,15 @@
-// 构建期 ETL：把 word-atlas.json 导入 SQLite（words / sentences / lemma_index / lessons），
+// Package etl 内容 ETL：把 word-atlas.json 导入 SQLite（words / sentences / lemma_index / lessons），
 // 并打包内容包（content.db + manifest.json + 可选 pron.zip）。
-// 非服务：幂等可重跑，仅重建内容表，不影响 users / refresh_tokens。
-// 用法：go run ./internal/etl -source data/word-atlas.json -db data/tilo.db -with-audio
-package main
+// 幂等可重跑，仅重建内容表，不影响 users / refresh_tokens / progress。
+// 既作为构建期 CLI（cmd/etl），也被服务端内置的内容自动更新流水线（internal/updater）调用。
+package etl
 
 import (
 	"database/sql"
 	"encoding/json"
-	"flag"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -19,42 +20,80 @@ import (
 	"github.com/BlackWacth/tilo-server/internal/store"
 )
 
-func main() {
-	source := flag.String("source", "data/word-atlas.json", "word-atlas.json 路径")
-	dbPath := flag.String("db", "data/tilo.db", "SQLite 数据库路径")
-	withAudio := flag.Bool("with-audio", false, "接入 data/audio/{uk,us} 生成 manifest 与 pron.zip")
-	contentDir := flag.String("content-dir", "data/content", "内容包输出目录")
-	lessonSize := flag.Int("lesson-size", 10, "每课句数")
-	flag.Parse()
+// Options 构建选项。
+type Options struct {
+	LessonSize int  // 每课句数，<=0 默认 10
+	WithAudio  bool // 接入 audio/{uk,us} 生成 manifest 与 pron.zip
+}
 
-	raw, err := os.ReadFile(*source)
+// Result 一次完整构建（重建 + 打包）的结果。
+type Result struct {
+	Words     int
+	Sentences int
+	Lessons   int
+	Pack      PackResult
+}
+
+// LoadAtlas 读取并解析 word-atlas.json。
+func LoadAtlas(path string) ([]atlasWord, error) {
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		log.Fatalf("read source: %v", err)
+		return nil, fmt.Errorf("read source: %w", err)
 	}
 	var words []atlasWord
 	if err := json.Unmarshal(raw, &words); err != nil {
-		log.Fatalf("parse json: %v", err)
+		return nil, fmt.Errorf("parse json: %w", err)
 	}
-	log.Printf("parsed %d words from %s", len(words), *source)
-
-	db, err := store.Open(*dbPath)
-	if err != nil {
-		log.Fatalf("open db: %v", err)
+	if len(words) == 0 {
+		return nil, errors.New("word-atlas.json 为空")
 	}
-	defer db.Close()
-
-	if err := rebuild(db, words, *lessonSize); err != nil {
-		log.Fatalf("etl: %v", err)
-	}
-	// M3：内容包（content.db + manifest + 可选 pron.zip）；无音频目录时仍产出数据包
-	// 音频目录约定 data/audio/{uk,us}（与 scripts/fetch-audio.sh 输出一致）
-	audioDir := filepath.Join(filepath.Dir(*dbPath), "audio")
-	if err := Package(*dbPath, *contentDir, audioDir, *withAudio); err != nil {
-		log.Fatalf("pack: %v", err)
-	}
+	return words, nil
 }
 
-func rebuild(db *sql.DB, words []atlasWord, lessonSize int) error {
+// Run 完整构建：读 word-atlas.json → 重建 db 内容表 → 打包 contentDir。
+// 音频目录固定为 <db 所在目录>/audio/{uk,us}（与 scripts/fetch-audio.sh 一致）。
+func Run(dbPath, sourcePath, contentDir string, opts Options) (Result, error) {
+	if opts.LessonSize <= 0 {
+		opts.LessonSize = 10
+	}
+	words, err := LoadAtlas(sourcePath)
+	if err != nil {
+		return Result{}, err
+	}
+	log.Printf("etl: parsed %d words from %s", len(words), sourcePath)
+
+	db, err := store.Open(dbPath)
+	if err != nil {
+		return Result{}, fmt.Errorf("open db: %w", err)
+	}
+	if err := Rebuild(db, words, opts.LessonSize); err != nil {
+		db.Close()
+		return Result{}, fmt.Errorf("etl: %w", err)
+	}
+	var res Result
+	if err := db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM words),
+		(SELECT COUNT(*) FROM sentences),
+		(SELECT COUNT(*) FROM lessons)`).Scan(&res.Words, &res.Sentences, &res.Lessons); err != nil {
+		db.Close()
+		return Result{}, fmt.Errorf("count: %w", err)
+	}
+	if err := db.Close(); err != nil {
+		return Result{}, fmt.Errorf("close db: %w", err)
+	}
+	audioDir := filepath.Join(filepath.Dir(dbPath), "audio")
+	if _, err := os.Stat(audioDir); errors.Is(err, fs.ErrNotExist) {
+		audioDir = "" // 无音频目录：只出数据包，不阻塞
+	}
+	pack, err := Package(dbPath, contentDir, audioDir, opts.WithAudio)
+	if err != nil {
+		return Result{}, fmt.Errorf("pack: %w", err)
+	}
+	res.Pack = pack
+	return res, nil
+}
+
+func Rebuild(db *sql.DB, words []atlasWord, lessonSize int) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err

@@ -272,9 +272,15 @@ Authorization: Bearer <access_token>
 
 错误：`40000`（请求体不合法）。
 
-### 2.6 GET /healthz — 健康检查（Base URL 之外，无 /api/v1 前缀）
+### 2.6 GET /healthz — 健康检查（Base URL 之外，无 `/api/v1` 前缀）
 
-响应 `200`：`{"ok":true,"data":{"status":"ok"}}`
+无认证。响应 `200`：
+
+```json
+{ "ok": true, "data": { "status": "ok", "version": "0.1.0" } }
+```
+
+- `version`：服务端**应用版本**（SemVer，每次发版递增，见 docs/CHANGELOG.md）；注意与内容包 `manifest.version`（内容哈希，接口见 §4.1）是两个概念
 
 ## 3. 内容模块（/words /lookup /sentences）
 
@@ -670,3 +676,4 @@ sequenceDiagram
 | 2026-12-29 | M2：新增内容模块（words/lookup/sentences），JWT 鉴权生效，错误码 20001–20003 |
 | 2026-12-30 | M3：新增内容包版本（content/version、content/manifest）、静态分发（/audio/{kind}/{file}、/content/db、/content/audio-pron.zip）、课程规划（lessons、lessons/{code}/sentences）；例句 audio_ref 置恒空串走端侧 TTS；错误码 20004–20005 |
 | 2026-12-30 | M4：新增学情同步模块（§5）：POST/GET /sync/progress（rev 游标 + 按条 LWW + tombstone）；错误码 30001–30003；附录顺延为 §6 |
+| 2026-12-30 | 应用版本 0.1.0：`/healthz` 返回 `data.version`；内容自动更新与 ETL 内置服务端（见 docs/CONTENT_UPDATE.md），接口契约不变 |

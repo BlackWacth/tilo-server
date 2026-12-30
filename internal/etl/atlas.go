@@ -1,4 +1,4 @@
-package main
+package etl
 
 // atlasWord 对应 word-atlas.json 的词条结构（数据源见 scripts/fetch-atlas.sh）。
 type atlasSense struct {

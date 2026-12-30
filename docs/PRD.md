@@ -186,7 +186,8 @@ erDiagram
 4. 单词发音按 `audio/{uk,us}/{word}.mp3` 整理（例句音频不采用，走端侧 TTS）+ 生成带 sha256 的 manifest（version 由内容哈希推导）
 5. 内容包版本化：`content.db`（只读内容四表）+ `manifest.json` + `audio-pron.zip`，客户端按 version/manifest 做全量替换（db）与文件级差量（音频）
 6. 课程规划：按 `(cefr, topic)` 分组、句长升序、每课 10 句生成 `lessons` 表 + 按课加载 API
-7. 授权合规：数据集与音频 CC BY 4.0 → app 内「关于」页加署名
+7. 自动更新（0.1.0）：服务端内置定时检查上游 `main`（每天/每 N 天可配），下载→全量校验→内置 ETL 重建→备份旧 content.db→切换→记录，流程见 docs/CONTENT_UPDATE.md
+8. 授权合规：数据集与音频 CC BY 4.0 → app 内「关于」页加署名
 
 ## 8. 非目标（MVP 明确不做）
 
