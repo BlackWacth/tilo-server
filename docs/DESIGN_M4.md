@@ -1,8 +1,8 @@
 # M4 设计文档 — 进度同步 + 多设备
 
-版本：v0.2（定稿）  
+版本：v0.2（定稿 + 实现验收）  
 日期：2026-12-30  
-状态：设计定稿（§9 D1–D5 已确认），实现未开始
+状态：✅ 实现完成并验收（commit 1108ee1，验收见 §10）
 
 对应 PRD 里程碑 M4：**进度同步 + 多设备**。契约在实现验收后落入 `docs/API.md`，错误码见 `docs/ERROR_CODES.md`（30xxx 段首次启用）。
 
@@ -259,7 +259,7 @@ docs/ERROR_CODES.md  # 30xxx 段启用登记
 4. 隔离：用户 B 的 pull 看不到用户 A 的行；无 token → 401 `10004`。
 5. 错误路径：30001（类型/键/时间/字段超限/未来时间）、30002（since/limit）、30003（空批/超 200）全部按信封返回，`details` 含 index/field。
 6. 时钟防护：`updated_at` 超前 server_time > 5min 被拒；正常过去时间正常写入。
-7. `gofmt -l .` 为空、`go vet ./...`、`go build ./...`、`docker build` 通过；容器端到端断言全过；API.md / ERROR_CODES.md / PRD 里程碑 / DESIGN_M4 §9 验收记录同步。
+7. `gofmt -l .` 为空、`go vet ./...`、`go build ./...`、`docker build` 通过；容器端到端断言全过；API.md §5 / ERROR_CODES.md 30xxx / PRD 里程碑 / DESIGN_M4 §10 验收记录同步。
 
 ## 8. 实现顺序（建议）
 
@@ -285,3 +285,24 @@ docs/ERROR_CODES.md  # 30xxx 段启用登记
 |---|---|---|
 | v0.1 | 2026-12-30 | 初稿：rev 游标 + 按条 LWW + tombstone + 稳定键 + 30001–30003 |
 | v0.2 | 2026-12-30 | 按 D1–D5 定稿：条目收敛为 word + sentence；删 lesson 键与设备管理；时钟防护/opaque JSON 落定 |
+
+## 10. 验收记录（2026-12-30 实测，commit 1108ee1）
+
+容器（`tilo-server` 镜像，`-v data:/app/data`，18080）跑端到端脚本 `~/.hermes/cache/scratch/tilo-m4-e2e.py`：**58 项断言全过**。
+
+| 项 | 结果 |
+|---|---|
+| 1. 迁移 | ✅ 老库启动自动建 `progress` 表 + `idx_progress_user_rev`；`users` / `words`(7,298) / `lessons`(1,508) 等既有表不受影响；容器多次重启幂等 |
+| 2. push→pull 全链路 | ✅ 用户 A 分批推 250 条（200+50）rev=1..250；`since=0&limit=100` 分 3 页拉全（无重复无遗漏、`has_more/next_cursor` 正确）；改 1 条 → rev=251，增量拉只回 1 条；旧 `updated_at` 重推 → `stale` + 服务端当前行（rev 仍 251、库不变）；`deleted=true` 传播（rev=252）并可复活（rev=253） |
+| 3. 幂等 | ✅ 同内容同时间戳重推 → `applied` 且 rev 不变、不新增行；`since=250` 空结果 `next_cursor=250, has_more=false`；批内同条目按出现顺序逐条评估（rev+1）最终态胜出 |
+| 4. 隔离与鉴权 | ✅ 用户 B `since=0` 看不到 A 的任何行；B 首条 rev 从 1 起（每用户独立）；A 全量拉不到 B 的条目；无 token push/pull 均 401 `10004` |
+| 5. 错误路径 | ✅ 空批/201 条 → 30003；13 类壳校验（item_type 非法/大写、item_id 字符/超长、updated_at 缺失/格式/超前 10min、fsrs/read_scores 非对象/超 4KB、deleted 非布尔）→ 30001 且 `details[{index,field,message}]` 定位正确、多条错误一次收集；字段类型错（item_type=123）→ 40000；校验失败零写入；since/limit 5 类非法 → 30002 |
+| 6. 时钟与外壳语义 | ✅ `updated_at` +4min 接受、+10min 拒（30001）；缺省 `fsrs_state`/`read_scores` 的更新保留服务端现值（部分更新）；新插入缺省值 `{}`/`{}`/`deleted=false`；响应带 `server_time` |
+| 7. 回归 | ✅ M3 `lessons?cefr=a1&limit=2`、`content/version`、M2 `words/library` 正常；`gofmt -l .` 空、`go vet`/`go build`/`docker build` 通过 |
+
+实现说明（与设计稿的微小差异，均为收敛细节，未改契约）：
+- `updated_at` 入参接受任意 RFC3339 偏移（如 `+08:00`），服务端统一转 UTC 秒级存储后再比较（契约仍是「RFC3339 UTC 语义」）
+- 新插入时 `deleted` 缺省为 false；推送缺省 `fsrs_state`/`read_scores`/`deleted` 均视为「保持服务端现值」（新建即默认值），等价于设计稿 §4.2 的部分更新外壳
+- 幂等判定按生效值（缺省字段取服务端现值后的紧凑 JSON）比较；`stale` 回传的 `item` 与 pull 条目同构
+- 路由别名：包 `internal/sync` 名与标准库 `sync` 同名，`main.go` 导入为 `progresssync`
+- 端到端脚本放 scratch（不入库），其中 rev 精确断言依赖新注册用户（每用户 rev 从 1 起）

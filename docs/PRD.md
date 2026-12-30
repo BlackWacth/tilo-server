@@ -3,7 +3,7 @@
 版本：v0.1（草案）  
 日期：2026-12-29  
 
-> **当前进度**：M1 ✅ 已完成 · M2 ✅ 已完成（2026-12-29）· M3 ✅ 已完成（2026-12-30）· M4 🔨 进行中（设计定稿）—— 详细状态与产出见 §9 里程碑表（每次任务结束更新）。
+> **当前进度**：M1 ✅ 已完成 · M2 ✅ 已完成（2026-12-29）· M3 ✅ 已完成（2026-12-30）· M4 ✅ 已完成（2026-12-30）—— 详细状态与产出见 §9 里程碑表（每次任务结束更新）。
 
 ## 1. 定位
 
@@ -194,7 +194,7 @@ erDiagram
 | M1 | 工程骨架 + 注册/登录 + JWT 中间件 + Dockerfile | ✅ 完成（2026-12-29，commit df6a59b；含统一信封/错误码标准/API.md 对接文档；M1 交付的是 JWT 签发，拦截中间件随 M2 上线） |
 | M2 | ETL 跑通 word-atlas 导入 + lookup/sentences API | ✅ 完成（2026-12-29：ETL 覆盖率 93.9%，words/lookup/sentences + JWT 鉴权容器实测全过；设计见 docs/DESIGN_M2.md §9 验收记录，契约见 docs/API.md §3） |
 | M3 | 内容包版本化 + 音频分发 + 课程规划 | ✅ 完成（2026-12-30，commit 0d58ae3；设计见 docs/DESIGN_M3.md §9 验收记录：音频 uk/us 各 7,298 文件 sha256 抽验 100/100 一致、content.db 9MB / manifest version `2c215e0f4047` / pron.zip 120MB、lessons 1,508 课、容器端到端 35 项断言全过；契约见 docs/API.md §4） |
-| M4 | 进度同步 + 多设备 | 🔨 进行中（设计定稿 v0.2：docs/DESIGN_M4.md；rev 游标 + 按条 LWW + tombstone，条目 word+sentence，POST/GET /api/v1/sync/progress，错误码 30001–30003；实现未开始） |
+| M4 | 进度同步 + 多设备 | ✅ 完成（2026-12-30，commit 1108ee1；设计+验收见 docs/DESIGN_M4.md §10：progress 表 + 每用户 rev 游标 + 按条 LWW + tombstone，条目 word/sentence（句键内容指纹），POST/GET /api/v1/sync/progress，错误码 30001–30003；容器端到端 58 项断言全过；契约见 docs/API.md §5） |
 
 状态约定：⬜ 未开始 → 🔨 进行中 → ✅ 完成（写明完成日期与关键产出/commit；状态只在任务真正验收后改 ✅）。
 
@@ -210,6 +210,7 @@ tilo-server/
 │   ├── sentence/   # /sentences 句子流
 │   ├── lesson/     # /lessons 课程列表、按课句子（M3）
 │   ├── content/    # manifest 加载 + version/manifest + 音频/content.db/pron.zip 静态分发（M3）
+│   ├── sync/       # /sync/progress 推送/拉取（M4：rev 游标 + LWW + tombstone）
 │   ├── etl/        # 构建期导入 + 课程生成 + 内容包打包（go run ./internal/etl -with-audio）
 │   ├── errs/       # 业务错误码
 │   └── store/      # SQLite 迁移与仓库层
