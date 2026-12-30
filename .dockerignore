@@ -1,0 +1,7 @@
+# 构建上下文排掉运行期数据与文档：data/ 含音频/内容包（~300MB），运行时以卷挂载
+data/
+.git/
+docs/
+.env
+docker-compose.yml
+*.log

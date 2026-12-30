@@ -36,6 +36,7 @@ docker build -t tilo-server .
 docker run -d --name tilo-server -p 8080:8080 \
   -e TILO_JWT_SECRET=<生产密钥> \
   -v $PWD/data:/app/data tilo-server
+# 或：docker compose up -d（读 .env 的 TILO_JWT_SECRET，宿主端口 18080）
 
 # 开发期快速编译检查（依赖缓存挂在 scratch 卷）
 docker run --rm -e GOPROXY=https://goproxy.cn,direct \
@@ -68,3 +69,7 @@ docker run --rm -e GOPROXY=https://goproxy.cn,direct \
 | `internal/sync` | /sync/progress 推送（按条 LWW 裁决 + rev 分配）与增量拉取（M4） |
 
 依赖方向：`cmd → auth → store`，`cmd → api`；`api` 与 `auth` 互不依赖。新增模块 checklist 见 DESIGN_M1.md §6。
+
+## 部署（yecao）
+
+现网部署在 yecao（`68.64.176.196`）`/root/tilo-server`，`docker compose up -d` 即起（`18080->8080`，数据卷 `./data:/app/data`，`.env` 提供 `TILO_JWT_SECRET`）。完整流程、启停、验证与排错见 `works/deploy/tilo-server/DEPLOY_LOG.md`。
