@@ -9,13 +9,77 @@
 
 | 项 | 值 |
 |---|---|
-| Base URL | `http(s)://<host>:<port>/api/v1` |
+| Base URL | 现网 `https://tilo.sowhat.vip/api/v1`（自建：`http(s)://<host>:<port>/api/v1`） |
 | 传输格式 | JSON（`Content-Type: application/json; charset=utf-8`） |
 | 请求体上限 | 1 MB，超限返回 `40000` |
 | 时间格式 | UTC 秒级 RFC3339，如 `2026-12-29T08:00:00Z` |
 | 编码 | UTF-8 |
 
-### 1.1 统一响应信封
+### 1.1 请求规范（GET / POST 怎么发、token 怎么带）
+
+对接先看这一节。所有接口 = **HTTP 方法 + URL + 请求头 +（POST 才有）JSON body**，响应统一信封（§1.2）。
+
+**URL 组成**
+
+```
+https://tilo.sowhat.vip/api/v1 + 路径 + ?query
+例：https://tilo.sowhat.vip/api/v1/lessons?cefr=a1&limit=50
+    https://tilo.sowhat.vip/api/v1/words/library        （{id} 直接替换为值）
+```
+
+**固定请求头**
+
+| 请求头 | 何时必填 | 值 |
+|---|---|---|
+| `Authorization` | **需认证的接口（GET、POST 一样要）** | `Bearer <access_token>`（`Bearer` 后一个空格；`<access_token>` 是 register/login/refresh 响应 `data.tokens.access_token`） |
+| `Content-Type` | POST 且带 body | `application/json; charset=utf-8` |
+| `Accept` | 可选 | `application/json` |
+
+哪些接口要带 `Authorization`、哪些公开：见 §1.3 路由表。**token 只放请求头，不放 URL query、不用 Cookie。**
+
+**GET 请求（无 body，参数在路径/query 里，必须带 token）**
+
+```http
+GET /api/v1/words/library HTTP/1.1
+Host: tilo.sowhat.vip
+Authorization: Bearer eyJhbGciOi...<access_token>
+```
+
+```bash
+curl -H "Authorization: Bearer <access_token>" \
+  'https://tilo.sowhat.vip/api/v1/words/library'
+```
+
+**POST 请求（JSON body；公开接口如登录不带 token）**
+
+```http
+POST /api/v1/auth/login HTTP/1.1
+Host: tilo.sowhat.vip
+Content-Type: application/json; charset=utf-8
+
+{"username":"hunter","password":"passw0rd"}
+```
+
+**POST 请求（需认证接口：同时带 token 和 Content-Type）**
+
+```http
+POST /api/v1/sync/progress HTTP/1.1
+Host: tilo.sowhat.vip
+Authorization: Bearer <access_token>
+Content-Type: application/json; charset=utf-8
+
+{"items":[{"item_type":"word","item_id":"library","updated_at":"2026-12-30T09:11:02Z"}]}
+```
+
+**token 从哪来、怎么续**
+
+1. `POST /api/v1/auth/register` 或 `/auth/login` → 响应 `data.tokens.access_token`（15 分钟）+ `data.tokens.refresh_token`（30 天）
+2. 收到 `401` 且 `error.code` 为 `10004`/`10005` → `POST /api/v1/auth/refresh` 传 refresh token 换新的一对（旧 refresh 立即作废）
+3. 刷新失败（`10004/10005/10006`）→ 跳登录页
+
+**常见对接错误**：GET 忘了带 `Authorization`（→ 401 `10004`）；`Bearer` 漏空格或多了 `Bearer:`；把 token 拼进 URL；POST 漏 `Content-Type`（服务端用 JSON 解码，可能报 `40000`）；把 `refresh_token` 当 access token 用（`10004`）。
+
+### 1.2 统一响应信封
 
 **所有**接口（含错误）都返回如下信封，客户端只需解析 `ok` 字段即可分支：
 
@@ -39,7 +103,7 @@
 
 HTTP 状态码与 `error.code` 一一对应（映射关系见错误码文档），客户端可任选其一判断，但**业务分支必须用 `code`**（HTTP 层中间件/代理可能改写状态码）。
 
-### 1.2 认证方式
+### 1.3 认证方式
 
 需要认证的接口（M2 起出现）在请求头携带 access token：
 
@@ -61,13 +125,6 @@ Authorization: Bearer <access_token>
 | `GET /api/v1/content/version`、`/content/manifest` | **JWT（GET 也要）** |
 | `POST /api/v1/sync/progress`、`GET /api/v1/sync/progress` | **JWT（GET 也要）** |
 | `GET /audio/{kind}/{file}`、`GET /content/db`、`GET /content/audio-pron.zip` | 无（公开静态资产，见 §4.3） |
-
-GET 带 token 示例：
-
-```bash
-curl -H "Authorization: Bearer <access_token>" \
-  https://tilo.sowhat.vip/api/v1/words/library
-```
 
 ## 2. Auth 模块（/auth）
 
@@ -221,7 +278,7 @@ curl -H "Authorization: Bearer <access_token>" \
 
 ## 3. 内容模块（/words /lookup /sentences）
 
-三个接口均需认证（Bearer access token，见 §1.2，未携带/失效返回 `10004/10005`）。查询词服务端统一归一：小写 + 剥首尾标点与符号（点词原文 `Borrowed,` 等价于 `borrowed`）。
+三个接口均需认证：请求头带 `Authorization: Bearer <access_token>`（请求示例见 §1.1，路由清单见 §1.3；**GET 也要带**，未携带/失效返回 `10004/10005`）。查询词服务端统一归一：小写 + 剥首尾标点与符号（点词原文 `Borrowed,` 等价于 `borrowed`）。
 
 ### 3.1 GET /words/{id} — 词条详情
 
@@ -300,6 +357,8 @@ Query 参数 `text`：句中点中的 token 原文（服务端做归一化）。
 错误：`20003`（参数非法）。
 
 ## 4. 内容包与课程模块（M3）
+
+除 §4.3 的三条静态资源外，本章接口均需 JWT：请求头 `Authorization: Bearer <access_token>`（写法见 §1.1，POST/GET 传 body 与参数规则同 §1.1）。
 
 ### 4.1 内容包版本
 
@@ -456,7 +515,7 @@ sequenceDiagram
 
 ## 5. 学情同步模块（/sync）
 
-M4：端侧离线优先，服务端只存**进度终态快照**（不解析 `fsrs_state`/`read_scores` 内部结构，不做 FSRS 调度与字段合并）。两个接口均需 JWT（Bearer access token，见 §1.2）。
+M4：端侧离线优先，服务端只存**进度终态快照**（不解析 `fsrs_state`/`read_scores` 内部结构，不做 FSRS 调度与字段合并）。两个接口均需 JWT：请求头带 `Authorization: Bearer <access_token>`（写法见 §1.1，未携带/失效返回 `10004/10005`）。
 
 ### 5.1 同步模型
 
