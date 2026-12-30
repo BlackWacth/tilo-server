@@ -22,6 +22,7 @@ Tilo 服务端：「以句子为中心」的英语学习 App 后端——内容�
 | `docs/DESIGN_M1.md` | M1 设计：分层职责、注册/登录/token 轮转（含图） |
 | `docs/DESIGN_M2.md` | M2 设计：ETL 管道、lemma 策略、lookup/sentences API（含图） |
 | `docs/DESIGN_M3.md` | M3 设计+验收：音频资产、内容包版本/manifest、课程规划、静态分发（含图） |
+| `docs/DESIGN_M4.md` | M4 设计（定稿 v0.2）：进度同步 + 多设备（rev 游标、按条 LWW、tombstone、稳定键） |
 
 ## 目录与依赖方向
 
