@@ -73,6 +73,17 @@ var migrations = []string{
 		surface TEXT PRIMARY KEY,
 		word_id TEXT NOT NULL REFERENCES words(id)
 	)`,
+	// M3 课程表：由 ETL 生成（cefr+topic 分组、句长升序、每课固定句数）
+	`CREATE TABLE IF NOT EXISTS lessons (
+		id             INTEGER PRIMARY KEY AUTOINCREMENT,
+		code           TEXT NOT NULL UNIQUE,
+		title          TEXT NOT NULL DEFAULT '',
+		cefr           TEXT NOT NULL DEFAULT '',
+		topic          TEXT NOT NULL DEFAULT '',
+		order_idx      INTEGER NOT NULL DEFAULT 0,
+		sentence_count INTEGER NOT NULL DEFAULT 0
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_lessons_cefr_order ON lessons(cefr, order_idx)`,
 }
 
 // Open 打开（必要时创建）SQLite 数据库并执行迁移。
@@ -94,7 +105,42 @@ func Open(path string) (*sql.DB, error) {
 			return nil, fmt.Errorf("migration %d: %w", i, err)
 		}
 	}
+	// M3：sentences 加 lesson_id/lesson_order（SQLite 无 ADD COLUMN IF NOT EXISTS，
+	// 先查 pragma 再补列，老库平滑迁移）
+	cols, err := sentenceColumns(db)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := cols["lesson_id"]; !ok {
+		if _, err := db.Exec(`ALTER TABLE sentences ADD COLUMN lesson_id INTEGER`); err != nil {
+			return nil, fmt.Errorf("add sentences.lesson_id: %w", err)
+		}
+	}
+	if _, ok := cols["lesson_order"]; !ok {
+		if _, err := db.Exec(`ALTER TABLE sentences ADD COLUMN lesson_order INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return nil, fmt.Errorf("add sentences.lesson_order: %w", err)
+		}
+	}
 	return db, nil
+}
+
+func sentenceColumns(db *sql.DB) (map[string]bool, error) {
+	rows, err := db.Query(`pragma table_info(sentences)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		out[name] = true
+	}
+	return out, rows.Err()
 }
 
 // parseDBTime 供各 repo 解析 expires_at 等时间列。

@@ -1,7 +1,7 @@
 # Tilo Server API 对接文档（v1）
 
-版本：v1（M1 阶段）  
-更新：2026-12-29
+版本：v1（覆盖 M1–M3）  
+更新：2026-12-30
 
 本文档是客户端对接的唯一依据。每个模块启动时在此追加对应章节，格式不变。
 
@@ -230,7 +230,7 @@ Path 参数 `id`：词原形（小写）。
 }
 ```
 
-说明：`senses`/`collocations`/`family`/`examples` 保证非 null（空时为 `[]`）；`audio_ref` 为相对路径，音频文件分发随 M3 上线。
+说明：`senses`/`collocations`/`family`/`examples` 保证非 null（空时为 `[]`）。`audio_ref` 字段保留以兼容 M2 契约，M3 起**恒为空串**——例句朗读统一走端侧 TTS（单词发音走 §4.3 音频路由）。
 
 错误：
 
@@ -270,7 +270,7 @@ Query 参数 `text`：句中点中的 token 原文（服务端做归一化）。
 {
   "ok": true,
   "data": {
-    "items": [ { "id": 14597, "en": "...", "zh": "...", "source_word_id": "library", "cefr": "a1", "topic": "education", "len_words": 9, "audio_ref": "audio/ex/library.mp3" } ],
+    "items": [ { "id": 14597, "en": "...", "zh": "...", "source_word_id": "library", "cefr": "a1", "topic": "education", "len_words": 9, "audio_ref": "" } ],
     "next_cursor": 14598
   }
 }
@@ -281,9 +281,164 @@ Query 参数 `text`：句中点中的 token 原文（服务端做归一化）。
 
 错误：`20003`（参数非法）。
 
-## 4. 附录
+## 4. 内容包与课程模块（M3）
 
-### 4.1 token 生命周期时序
+### 4.1 内容包版本
+
+内容包由 ETL 构建期生成（`data/content/`：`content.db` + `manifest.json` + `audio-pron.zip`），服务端启动时把 manifest 载入内存。
+
+- `version` = 12 位 hex，由 `sha256(db.sha256 ‖ 排序后的 audio[].sha256)` 推导：任何内容变化必然改变版本号，客户端**只靠 version 判断是否需要更新**
+- 服务端未生成 manifest（未跑 `ETL -with-audio` 或文件缺失）时，两个接口均返回 `20004`（503）
+- 运行中重跑 ETL 生成新包后需**重启服务**刷新内存 manifest
+
+#### GET /api/v1/content/version — 版本摘要（需 JWT）
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "version": "2c215e0f4047",
+    "generated_at": "2026-12-30T02:54:19Z",
+    "audio": { "files": 14596, "bytes": 126122090 },
+    "packs": [ { "path": "audio-pron.zip", "sha256": "dc3e4f7b…", "bytes": 128314512 } ]
+  }
+}
+```
+
+客户端启动时先拉本接口与本地缓存版本比对：一致→零下载；不一致→再拉同节 /content/manifest 做差量。
+
+#### GET /api/v1/content/manifest — 完整清单（需 JWT）
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "version": "2c215e0f4047",
+    "generated_at": "2026-12-30T02:54:19Z",
+    "db": { "path": "content.db", "sha256": "3b03d90e…", "bytes": 8945664 },
+    "audio": {
+      "files": [
+        { "path": "audio/uk/library.mp3", "kind": "uk", "sha256": "6b8ee9cd…", "bytes": 8193 }
+      ],
+      "bytes": 126122090
+    },
+    "packs": [ { "path": "audio-pron.zip", "sha256": "dc3e4f7b…", "bytes": 128314512 } ]
+  }
+}
+```
+
+- 清单约 2.7MB（14,596 个发音文件），仅在版本变化时拉取
+- `audio.files[].path` 相对服务端 `data/` 目录，也可直接拼静态路由：`audio/uk/library.mp3` → `GET /audio/uk/library.mp3`（§4.3）
+- 客户端对比本地文件 sha256 → **只下载缺失/变化文件**；`db.sha256` 变化则全量替换本地 content.db（`GET /content/db`）
+
+错误：`20004`。
+
+### 4.2 课程规划（需 JWT）
+
+课程由 ETL 按 `(cefr, topic)` 分组、组内 `len_words ASC, id ASC` 排序、每课固定 10 句生成（共 1,508 课；规模与分组见 PRD 里程碑）。
+
+#### GET /api/v1/lessons — 课程列表
+
+| 参数 | 必填 | 说明 |
+|---|---|---|
+| `cefr` | ✅ | 单值 `a1`–`c2`（小写，忽略首尾空格）；缺省或非法返回 `20003` |
+| `topic` | ❌ | 主题精确匹配 |
+| `after` | ❌ | 游标：上一页最后一条的 `order_idx`（非负整数，非法返回 `20003`） |
+| `limit` | ❌ | 默认 50，范围 1–100，越界返回 `20003` |
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "items": [
+      { "code": "a1-arts-01", "title": "arts · A1 · 01", "cefr": "a1", "topic": "arts", "order_idx": 1, "sentence_count": 10 }
+    ],
+    "next_cursor": 50
+  }
+}
+```
+
+- 排序固定 `order_idx ASC`（同 cefr 内按 topic 字母序连续编号）
+- `next_cursor` 为 `null` 表示没有更多；翻页传 `after=<next_cursor>`
+
+错误：`20003`。
+
+#### GET /api/v1/lessons/{code}/sentences — 按课拉取句子
+
+Path 参数 `code`：课程编码（如 `a1-arts-01`，大小写不敏感）。
+
+响应 `200`：
+
+```json
+{
+  "ok": true,
+  "data": {
+    "lesson": "a1-arts-01",
+    "items": [
+      { "id": 14597, "en": "...", "zh": "...", "source_word_id": "library", "cefr": "a1", "topic": "arts", "len_words": 7, "audio_ref": "" }
+    ]
+  }
+}
+```
+
+- `items` 按 `lesson_order ASC` 有序，条数等于该课 `sentence_count`（≤10）
+- 字段结构与 §3.3 一致；`audio_ref` 恒为空串（例句朗读走端侧 TTS）
+- 端侧缓存后可离线复习；下一课按需拉取
+
+错误：`20005`（课程不存在）。
+
+### 4.3 静态资源（公开，**无 JWT**，路径**无** `/api/v1` 前缀）
+
+音频与内容包是公开资产（上游即公开下载），且 `immutable` 强缓存与 `Authorization` 头互斥，故这三条路由不鉴权；错误仍返回统一信封。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /audio/{kind}/{file}` | 单词发音：`kind` ∈ `uk` / `us`，`file` = `<word_id>.mp3`（`word_id` 仅 `[a-z0-9-]`）。`Content-Type: audio/mpeg`，支持 Range |
+| `GET /content/db` | `content.db` 内容数据包（约 9MB），`Content-Type: application/octet-stream` |
+| `GET /content/audio-pron.zip` | 发音整包 uk+us（约 120MB，设置页整包下载），`Content-Type: application/zip` |
+
+三个路由响应头统一带：
+
+```
+Cache-Control: public, max-age=31536000, immutable
+```
+
+- 例句音频不提供（`/audio/ex/...` 返回 `20005`），句子朗读端侧 TTS
+- `kind` 非 uk/us、`word_id` 含非法字符、文件不存在 → `20005`；路径穿越被路由白名单拒绝（未匹配路径落到统一 404 信封 `40001`）
+- `sha256` / `bytes` 以 §4.1 manifest 为唯一依据（ETL 生成时全量计算）
+
+### 4.4 客户端更新与加载流程
+
+```mermaid
+sequenceDiagram
+    participant App as 客户端
+    participant S as 服务端
+    App->>S: GET /api/v1/content/version
+    S-->>App: {version, audio:{files,bytes}, packs}
+    alt version 与本地一致
+        Note over App: 零下载
+    else 版本变化
+        App->>S: GET /api/v1/content/manifest
+        S-->>App: db + 14,596 个音频的 sha256 清单
+        App->>S: GET /content/db（db.sha256 变化时）
+        App->>S: GET /audio/{kind}/{word}.mp3（仅缺失/变化文件）
+    end
+    App->>S: GET /api/v1/lessons?cefr=a1
+    S-->>App: 课程元数据（端侧缓存）
+    App->>S: GET /api/v1/lessons/a1-arts-01/sentences
+    S-->>App: 本课 10 句（端侧缓存）
+    Note over App: 句子朗读：端侧 TTS；单词发音：本地缓存/在线拉取
+```
+
+## 5. 附录
+
+### 5.1 token 生命周期时序
 
 ```mermaid
 sequenceDiagram
@@ -298,9 +453,10 @@ sequenceDiagram
     Note over App: 保存新 token 对，重放原请求
 ```
 
-### 4.2 变更记录
+### 5.2 变更记录
 
 | 日期 | 变更 |
 |---|---|
 | 2026-12-29 | M1：信封格式、auth 4 个接口、healthz |
 | 2026-12-29 | M2：新增内容模块（words/lookup/sentences），JWT 鉴权生效，错误码 20001–20003 |
+| 2026-12-30 | M3：新增内容包版本（content/version、content/manifest）、静态分发（/audio/{kind}/{file}、/content/db、/content/audio-pron.zip）、课程规划（lessons、lessons/{code}/sentences）；例句 audio_ref 置恒空串走端侧 TTS；错误码 20004–20005 |

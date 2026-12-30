@@ -21,6 +21,7 @@ Tilo 服务端：「以句子为中心」的英语学习 App 后端——内容�
 | `docs/ERROR_CODES.md` | 错误码分段标准（10xxx auth / 20xxx 内容 / 30xxx 同步 / 40000+ 通用 / 50000 内部） |
 | `docs/DESIGN_M1.md` | M1 设计：分层职责、注册/登录/token 轮转（含图） |
 | `docs/DESIGN_M2.md` | M2 设计：ETL 管道、lemma 策略、lookup/sentences API（含图） |
+| `docs/DESIGN_M3.md` | M3 设计+验收：音频资产、内容包版本/manifest、课程规划、静态分发（含图） |
 
 ## 目录与依赖方向
 
@@ -28,9 +29,13 @@ Tilo 服务端：「以句子为中心」的英语学习 App 后端——内容�
 cmd/server/       入口：配置、路由注册（新模块在此加一行 mux.HandleFunc）、优雅退出
 internal/api/     统一响应信封 WriteOK/WriteError、JSON 解码(1MB上限)、日志/panic/JWT 中间件；不含业务
 internal/auth/    注册/登录/JWT 签发/refresh 轮转（Handler + Service）
+internal/word/    /words/{id}、/lookup（M2）
+internal/sentence/ /sentences 句子流（M2）
+internal/lesson/  /lessons 列表、/lessons/{code}/sentences（M3，课程由 ETL 生成）
+internal/content/ manifest 加载 + content/version、content/manifest + 静态分发 /audio /content（M3，公开无 JWT）
 internal/errs/    统一业务错误（code + HTTP 状态 + 字段级 details）
 internal/store/   SQLite 迁移与仓库层（ErrNotFound/ErrDuplicate 语义错误）
-internal/etl/     word-atlas 导入（构建期，M2）
+internal/etl/     构建期：word-atlas 导入 + 课程生成 + 内容包打包（M2/M3）
 ```
 
 依赖方向：`cmd → auth → store`，`cmd → api`；**api 与 auth 互不依赖**（路由组装在 main.go）。
@@ -51,10 +56,30 @@ docker run --rm -e GOPROXY=https://goproxy.cn,direct \
   -v "$PWD":/src -v ~/.hermes/cache/scratch/tilo-go-cache:/go \
   -w /src golang:1.24-alpine sh -c 'go vet ./... && go build ./... && echo BUILD_OK'
 
-# 镜像构建 + 容器实测接口
+# 构建期数据 + ETL（带音频需先 scripts/fetch-audio.sh，生成 data/audio/{uk,us}）
+# 关键：--user "$(id -u):$(id -g)" + HOME=/tmp，否则容器以 root 产出 data/content/* 归 root
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOPROXY=https://goproxy.cn,direct \
+  -v "$PWD":/src -v ~/.hermes/cache/scratch/tilo-go-cache:/go -w /src \
+  golang:1.24-alpine go run ./internal/etl -source data/word-atlas.json -db data/tilo.db -with-audio
+
+# 镜像构建 + 容器实测接口（data 卷必须挂进 /app/data：tilo.db + content/ + audio/）
 docker build -t tilo-server .
-docker run -d --name tilo-test -p 18080:8080 -e TILO_JWT_SECRET=test-secret tilo-server
+docker run -d --name tilo-test -p 18080:8080 -e TILO_JWT_SECRET=test-secret \
+  -v "$PWD/data":/app/data tilo-server
 ```
+
+## 易错点（M3 踩过）
+
+1. 运行镜像 manifest 启动时载入内存：重跑 ETL 生成新内容包后**必须重启容器**才生效；manifest 缺失时 content 端点返回 `20004`（503）不是崩溃
+2. 静态路由 `/audio/{kind}/{file}`、`/content/db`、`/content/audio-pron.zip` **不挂 JWT**（immutable 缓存与鉴权头互斥），注册在 main.go 时不要包 authed()；`http.HandlerFunc(...)` 包装成 http.Handler 再 `mux.Handle`
+3. 音频 kind 白名单只有 `uk`/`us`（`ex` 已弃用→`20005`）；word_id 白名单 `^[a-z0-9-]+$` 防穿越
+4. ETL 产出的 `data/content/*` 默认归 root（容器内），用 `--user $(id -u):$(id -g)` 规避，否则要 sudo chown
+
+## 易错点（M1/M2 踩过）
+
+1. ETL 单遍边插边查会覆盖率虚低（预建词典一次性收集）；lemma 索引边扫边插触发外键立即检查失败（内存收集统一刷库）
+2. 运行镜像缺 WORKDIR 会落在挂载卷外的空库（Dockerfile WORKDIR /app + TILO_DB_PATH 相对路径）
+3. modernc sqlite 不能 Scan 进 json.RawMessage（Scan string）；lookup 输入必须先 normalizeInput 剥标点
 
 ## 任务收尾（每次）
 

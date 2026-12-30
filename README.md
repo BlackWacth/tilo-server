@@ -6,12 +6,14 @@ Tilo 服务端：内容分发 + 账号体系 + 学情同步。Go 1.24（标准�
 - **客户端对接：[docs/API.md](docs/API.md)**（统一信封格式 + 各模块接口，每模块启动时在此追加）
 - 错误码标准：[docs/ERROR_CODES.md](docs/ERROR_CODES.md)（码段按模块划分，每模块启动时登记）
 - M1 设计文档：[docs/DESIGN_M1.md](docs/DESIGN_M1.md)
+- M2 设计文档：[docs/DESIGN_M2.md](docs/DESIGN_M2.md)（ETL/词条/句子）
+- M3 设计文档：[docs/DESIGN_M3.md](docs/DESIGN_M3.md)（内容包版本/音频分发/课程规划）
 
 ## 里程碑
 
 - [x] M1：工程骨架 + 统一信封/错误码 + 注册/登录/JWT/refresh 轮转
 - [x] M2：ETL 导入 word-atlas（覆盖率 93.9%）+ words/lookup/sentences API + JWT 鉴权中间件
-- [ ] M3：内容包版本化 + 音频分发
+- [x] M3：内容包版本化 + 单词发音分发（uk/us 14,596 文件）+ 课程规划（1,508 课）+ 按课加载 API
 - [ ] M4：进度同步 + 多设备
 
 ## 快速开始
@@ -19,7 +21,16 @@ Tilo 服务端：内容分发 + 账号体系 + 学情同步。Go 1.24（标准�
 本机无需安装 Go，统一用 Docker：
 
 ```bash
-# 构建镜像并运行
+# 1) 准备构建期数据（首次）
+scripts/fetch-atlas.sh          # word-atlas.json ~8MB
+scripts/fetch-audio.sh          # 单词发音 uk/us（~120MB，输出 data/audio/{uk,us}）
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -e GOPROXY=https://goproxy.cn,direct \
+  -v "$PWD":/src -v ~/.hermes/cache/scratch/tilo-go-cache:/go -w /src \
+  golang:1.24-alpine go run ./internal/etl -source data/word-atlas.json -db data/tilo.db -with-audio
+# 产出：data/tilo.db（运行库）、data/content/{content.db,manifest.json,audio-pron.zip}
+
+# 2) 构建镜像并运行
 docker build -t tilo-server .
 docker run -d --name tilo-server -p 8080:8080 \
   -e TILO_JWT_SECRET=<生产密钥> \
@@ -48,7 +59,10 @@ docker run --rm -e GOPROXY=https://goproxy.cn,direct \
 | `internal/auth` | 注册/登录/JWT 签发/refresh 轮转 |
 | `internal/errs` | 统一业务错误（code + HTTP 状态码 + 字段级 details） |
 | `internal/store` | SQLite 迁移与仓库层 |
-| `internal/etl` | word-atlas 导入（构建期，M2） |
-| `internal/media` | 音频静态分发（M3） |
+| `internal/etl` | 构建期：word-atlas 导入 + 课程生成 + 内容包打包（`-with-audio`） |
+| `internal/word` | /words/{id}、/lookup |
+| `internal/sentence` | /sentences 句子流 |
+| `internal/lesson` | /lessons 课程列表、/lessons/{code}/sentences |
+| `internal/content` | manifest 加载 + content/version、content/manifest + /audio /content 静态分发（公开无 JWT，immutable） |
 
 依赖方向：`cmd → auth → store`，`cmd → api`；`api` 与 `auth` 互不依赖。新增模块 checklist 见 DESIGN_M1.md §6。

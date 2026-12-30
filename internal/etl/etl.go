@@ -1,6 +1,7 @@
-// 构建期 ETL：把 word-atlas.json 导入 SQLite（words / sentences / lemma_index）。
-// 非服务：幂等可重跑，仅重建内容三表，不影响 users / refresh_tokens。
-// 用法：go run ./internal/etl -source data/word-atlas.json -db data/tilo.db
+// 构建期 ETL：把 word-atlas.json 导入 SQLite（words / sentences / lemma_index / lessons），
+// 并打包内容包（content.db + manifest.json + 可选 pron.zip）。
+// 非服务：幂等可重跑，仅重建内容表，不影响 users / refresh_tokens。
+// 用法：go run ./internal/etl -source data/word-atlas.json -db data/tilo.db -with-audio
 package main
 
 import (
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"unicode"
@@ -20,6 +22,9 @@ import (
 func main() {
 	source := flag.String("source", "data/word-atlas.json", "word-atlas.json 路径")
 	dbPath := flag.String("db", "data/tilo.db", "SQLite 数据库路径")
+	withAudio := flag.Bool("with-audio", false, "接入 data/audio/{uk,us} 生成 manifest 与 pron.zip")
+	contentDir := flag.String("content-dir", "data/content", "内容包输出目录")
+	lessonSize := flag.Int("lesson-size", 10, "每课句数")
 	flag.Parse()
 
 	raw, err := os.ReadFile(*source)
@@ -38,12 +43,18 @@ func main() {
 	}
 	defer db.Close()
 
-	if err := rebuild(db, words); err != nil {
+	if err := rebuild(db, words, *lessonSize); err != nil {
 		log.Fatalf("etl: %v", err)
+	}
+	// M3：内容包（content.db + manifest + 可选 pron.zip）；无音频目录时仍产出数据包
+	// 音频目录约定 data/audio/{uk,us}（与 scripts/fetch-audio.sh 输出一致）
+	audioDir := filepath.Join(filepath.Dir(*dbPath), "audio")
+	if err := Package(*dbPath, *contentDir, audioDir, *withAudio); err != nil {
+		log.Fatalf("pack: %v", err)
 	}
 }
 
-func rebuild(db *sql.DB, words []atlasWord) error {
+func rebuild(db *sql.DB, words []atlasWord, lessonSize int) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -58,6 +69,17 @@ func rebuild(db *sql.DB, words []atlasWord) error {
 	} {
 		if _, err := tx.Exec(stmt); err != nil {
 			return fmt.Errorf("clear content tables: %w", err)
+		}
+	}
+	// 重置自增计数：sentences/lessons 的 id 必须每次重建一致（id 对外暴露为
+	// 句子游标与课内主键，漂移会让内容包 sha256/version 每次重跑都变）
+	var hasSeq int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'`).Scan(&hasSeq); err != nil {
+		return fmt.Errorf("check sqlite_sequence: %w", err)
+	}
+	if hasSeq > 0 {
+		if _, err := tx.Exec(`DELETE FROM sqlite_sequence WHERE name IN ('sentences','lessons')`); err != nil {
+			return fmt.Errorf("reset sqlite_sequence: %w", err)
 		}
 	}
 
@@ -114,8 +136,9 @@ func rebuild(db *sql.DB, words []atlasWord) error {
 
 		for _, ex := range aw.Ex {
 			toks := tokenize(ex.En)
+			// 例句音频转端侧 TTS（M3 v0.3）：audio_ref 字段保留（M2 契约兼容），值恒为空串
 			if _, err := insSentence.Exec(ex.En, ex.Zh, id, cefr, aw.Topic,
-				len(toks), "audio/ex/"+id+".mp3"); err != nil {
+				len(toks), ""); err != nil {
 				if !store.IsUniqueViolation(err) { // 同句出现在多个词的例句里，保留首见
 					return fmt.Errorf("insert sentence for %s: %w", id, err)
 				}
@@ -174,10 +197,21 @@ func rebuild(db *sql.DB, words []atlasWord) error {
 		return err
 	}
 	defer insLemma.Close()
-	for surface, wid := range lemmas {
-		if _, err := insLemma.Exec(surface, wid); err != nil {
+	// map 遍历无序，排序后再插：否则 lemma_index 行序随机，content.db 字节级不可复现
+	surfaces := make([]string, 0, len(lemmas))
+	for surface := range lemmas {
+		surfaces = append(surfaces, surface)
+	}
+	sort.Strings(surfaces)
+	for _, surface := range surfaces {
+		if _, err := insLemma.Exec(surface, lemmas[surface]); err != nil {
 			return fmt.Errorf("insert lemma %s: %w", surface, err)
 		}
+	}
+
+	// M3：课程规划（与内容表重建同一事务，原子提交）
+	if err := buildLessons(tx, lessonSize); err != nil {
+		return fmt.Errorf("build lessons: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {

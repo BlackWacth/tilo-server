@@ -7,12 +7,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/BlackWacth/tilo-server/internal/api"
 	"github.com/BlackWacth/tilo-server/internal/auth"
+	"github.com/BlackWacth/tilo-server/internal/content"
 	"github.com/BlackWacth/tilo-server/internal/errs"
+	"github.com/BlackWacth/tilo-server/internal/lesson"
 	"github.com/BlackWacth/tilo-server/internal/sentence"
 	"github.com/BlackWacth/tilo-server/internal/store"
 	"github.com/BlackWacth/tilo-server/internal/word"
@@ -51,15 +54,26 @@ func main() {
 	mux.HandleFunc("POST /api/v1/auth/login", h.Login)
 	mux.HandleFunc("POST /api/v1/auth/refresh", h.Refresh)
 	mux.HandleFunc("POST /api/v1/auth/logout", h.Logout)
-	// 认证路由组：JWT 中间件包裹（M2 起 word/sentence 需登录）
+	// 认证路由组：JWT 中间件包裹
 	wordH := word.NewHandler(db)
 	sentenceH := sentence.NewHandler(db)
+	lessonH := lesson.NewHandler(db)
+	contentH := content.Load(filepath.Dir(dbPath))
 	authed := func(h http.HandlerFunc) http.Handler {
 		return api.JWTMiddleware([]byte(jwtSecret), h)
 	}
 	mux.Handle("GET /api/v1/words/{id}", authed(wordH.Get))
 	mux.Handle("GET /api/v1/lookup", authed(wordH.Lookup))
 	mux.Handle("GET /api/v1/sentences", authed(sentenceH.List))
+	// M3：课程规划 + 内容包版本（JWT）
+	mux.Handle("GET /api/v1/lessons", authed(lessonH.List))
+	mux.Handle("GET /api/v1/lessons/{code}/sentences", authed(lessonH.Sentences))
+	mux.Handle("GET /api/v1/content/version", authed(contentH.Version))
+	mux.Handle("GET /api/v1/content/manifest", authed(contentH.Manifest))
+	// M3 静态资产公开路由（无 JWT）：immutable 缓存与鉴权头互斥，资产本身公开
+	mux.Handle("GET /audio/{kind}/{file}", http.HandlerFunc(contentH.Audio))
+	mux.Handle("GET /content/db", http.HandlerFunc(contentH.DB))
+	mux.Handle("GET /content/audio-pron.zip", http.HandlerFunc(contentH.PronPack))
 
 	// 未匹配路由统一返回 JSON 信封 404
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {

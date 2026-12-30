@@ -1,6 +1,6 @@
 # Tilo Server 错误码标准（v1）
 
-更新：2026-12-29
+更新：2026-12-30
 
 ## 1. 码段规划
 
@@ -9,7 +9,7 @@
 | 码段 | 模块 | 状态 |
 |---|---|---|
 | 10xxx | auth（注册/登录/token） | ✅ M1 已定义 |
-| 20xxx | 内容/词典/句子 | ✅ M2 已定义（20001–20003） |
+| 20xxx | 内容/词典/句子/课程/内容包 | ✅ M2/M3 已定义（20001–20005） |
 | 30xxx | 学情同步 | 预留（M4） |
 | 40000–40099 | 通用客户端错误（跨模块复用） | ✅ |
 | 50000+ | 服务器内部错误 | ✅ |
@@ -48,7 +48,9 @@
 |---|---|---|---|
 | 20001 | 404 | word not found | /words/{id} 词条不存在 |
 | 20002 | 404 | not in dictionary | /lookup 未命中词表与 lemma 索引（正常业务态；客户端按 PRD 用内置虚词词典兜底） |
-| 20003 | 400 | invalid query params | /sentences 或 /lookup 参数非法（limit 越界、cefr 值不合法、归一化后 text 为空、len/after 非法） |
+| 20003 | 400 | invalid query params | /sentences、/lookup、/lessons 参数非法（limit 越界、cefr/topic 值不合法、归一化后 text 为空、len/after 非法） |
+| 20004 | 503 | content not ready | /content/version、/content/manifest 取不到 manifest：服务端未跑 `ETL -with-audio` 或 manifest.json 缺失/损坏 |
+| 20005 | 404 | resource not found | 资源不存在：音频 kind 非 uk/us、word_id 非法或文件缺失、`/audio/ex/...`（例句音频已弃用）、课程 code 不存在 |
 
 已知数据缺口：词表源 word-atlas 不含部分基础词（go / work / while 等），点词返回 `20002`，属数据源覆盖范围而非缺陷，客户端走内置词典兜底。
 
@@ -58,3 +60,4 @@
 |---|---|
 | 2026-12-29 | M1：建立码段规则，登记通用错误 + auth 10xxx |
 | 2026-12-29 | M2：启用内容模块 20xxx（20001–20003） |
+| 2026-12-30 | M3：新增 20004（内容包未就绪）、20005（音频/课程资源不存在） |
