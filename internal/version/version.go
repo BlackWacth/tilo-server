@@ -4,4 +4,4 @@
 package version
 
 // Version 当前版本，同时写入 /healthz 与启动日志。
-const Version = "0.1.0"
+const Version = "0.1.1"

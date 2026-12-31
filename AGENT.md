@@ -25,6 +25,7 @@ Tilo 服务端：「以句子为中心」的英语学习 App 后端——内容�
 | `docs/DESIGN_M4.md` | M4 设计+验收：进度同步 + 多设备（rev 游标、按条 LWW、tombstone、稳定键） |
 | `docs/CONTENT_UPDATE.md` | 内容自动更新 + 内置 ETL：配置、流水线、备份/回滚、上游删词删句处理、更新记录 |
 | `docs/CHANGELOG.md` | 应用版本变更记录（每次 commit 必须追加） |
+| `docs/ANDROID_TASKS.md` | 来自 tilo-android 的变更/新增任务台账（`SC-xxx` → 状态流转 / 裁决 / 服务端版本） |
 
 ## 目录与依赖方向
 
@@ -57,6 +58,7 @@ internal/version/ 应用版本号（SemVer，scripts/bump-version.sh 修改）
 5. 对外文档（API.md/ERROR_CODES.md）与代码同步改，不允许代码先行文档滞后合并
 6. **版本管理**：每次 commit 必须递增 `internal/version/version.go` 的版本（`scripts/bump-version.sh [patch|minor|major]`：小修/文档 patch+1，新功能/接口变更 minor+1，大型重构 major+1）并在 `docs/CHANGELOG.md` 追加一行；提交前可跑 `scripts/check-version.sh`
 7. 内容数据（content.db/音频）由内置 ETL + 自动更新维护，不要手改 `data/content/*`；更新流程见 docs/CONTENT_UPDATE.md
+8. **来自 android 的需求（跨 agent 协调）**：`tilo-android/docs/SERVER_CHANGES.md` 的 `SC-xxx` 是需求来源（只读）；每条需求登记到本仓 `docs/ANDROID_TASKS.md`（唯一任务台账，server 独占写），按状态流转 🆕 待接收 → 🚧 开发中 / ⏸ 待裁决 → ✅ 已完成 / ❌ 不采纳。**需要用户裁决**的：写清裁决问题 + 选项，状态改 ⏸，用 `hermes send --to feishu:oc_d727974530f0468c0a810d7a7b8cf2b6`（+ 本会话回复里说明）**通知用户一次**后暂停，不重复催办；**不需要裁决**的直接开发。完成后更新台账状态（写服务端版本/commit/日期），再用 `message_agent(target="tilo-android")` 通知 android 联调（同一 SC 不重复通知）。android 收到通知后才改它自己的 SC 状态。
 
 ## 构建/验证（本机无 Go，一律走 Docker）
 
